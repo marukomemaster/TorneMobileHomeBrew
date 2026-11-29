@@ -31,6 +31,26 @@ const List<double> playbackSpeeds = [1.0, 1.25, 1.5, 2.0];
 /// (see the library comment).
 bool canChangePlaybackSpeed({required bool live}) => !live;
 
+/// The rate one press of a cycling speed control advances
+/// to from [current]: the next offered rate, wrapping from
+/// the fastest back to normal speed. The TV controls' speed
+/// button works this way (owner request 2026-11-29): the
+/// bar's buttons are all single-press actions, and with
+/// only four offered rates any of them is at most three
+/// presses away, so a menu — a second focus scope over a
+/// bar that hides itself after a few seconds — would cost
+/// more than it saves. The app bar keeps its menu; the two
+/// idioms sit where each fits.
+///
+/// A [current] the offered list does not hold (a rate
+/// nothing in the app sets) restarts the cycle at normal
+/// speed rather than guessing a neighbour.
+double nextPlaybackSpeed(double current) {
+  final index = playbackSpeeds.indexOf(current);
+  if (index < 0) return playbackSpeeds.first;
+  return playbackSpeeds[(index + 1) % playbackSpeeds.length];
+}
+
 /// The user-facing label for [rate]: '1倍', '1.25倍',
 /// '1.5倍', '2倍'. Trailing zeros are dropped so the menu
 /// reads the way a viewer expects.

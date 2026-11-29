@@ -4,6 +4,9 @@
 /// second pane; on narrow layouts it is a pushed page (plan 12.7).
 library;
 
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -102,6 +105,49 @@ bool isAutoPickedSchedule(
   );
 }
 
+/// The reservation delete flow, shared by the detail
+/// view's delete button and the list row's menu key
+/// (owner request 2026-11-29): confirm first — a
+/// reservation is the unit's promise to record — then
+/// delete on the unit, refresh the list, and say so. A
+/// refusal from the unit is explained and nothing else
+/// happens. [onDeleted] and [popAfter] are the detail
+/// view's own endings (its host clears the pane; its
+/// pushed page goes back to the list); the list row
+/// passes neither.
+Future<void> deleteScheduleWithConfirmation({
+  required BuildContext context,
+  required WidgetRef ref,
+  required RegisteredNasne reg,
+  required RecordSchedule schedule,
+  VoidCallback? onDeleted,
+  bool popAfter = false,
+}) async {
+  final ok = await confirmDialog(
+    context,
+    title: '予約を削除',
+    message: '${formatDateTimeWithWeekdayJst(schedule.start)} の予約を削除しますか？',
+  );
+  if (!ok) return;
+  try {
+    await ref
+        .read(deviceServicesProvider(reg))
+        .schedules
+        .deleteSchedule(schedule.id);
+  } on NasneError catch (e) {
+    if (context.mounted) showSnack(context, userMessageForError(e));
+    return;
+  }
+  ref.invalidate(schedulesProvider(reg));
+  onDeleted?.call();
+  if (context.mounted) {
+    showSnack(context, '予約を削除しました');
+    if (popAfter && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+  }
+}
+
 class _ScheduleList extends ConsumerWidget {
   const _ScheduleList({
     required this.reg,
@@ -153,24 +199,58 @@ class _ScheduleList extends ConsumerWidget {
             itemCount: list.length,
             itemBuilder: (context, i) {
               final s = list[i];
-              return ListTile(
-                selected: s.id == selectedId,
-                leading: const Icon(Icons.event_note_outlined),
-                title: Text(
-                  '${formatDateTimeWithWeekdayJst(s.start)} '
-                  '${channelDisplayName(channels, s.channel)}',
+              // The remote's menu key (owner request
+              // 2026-11-29): while this row holds the
+              // focus, the key runs the shared confirmed
+              // delete below — the list has no long-press
+              // menu to open, so the confirmation is the
+              // menu key's whole interface here. The Fire
+              // TV remote's menu (≡) button is Android's
+              // KEYCODE_MENU, which Flutter delivers as
+              // LogicalKeyboardKey.contextMenu; the
+              // handler rides a focus wrapper around the
+              // row and sees only keys the row's own focus
+              // subtree did not claim, so it acts exactly
+              // when this row is the focused one. Whether
+              // the key truly arrives as contextMenu on
+              // the unit is a real-device check still
+              // outstanding (see the titles list's note).
+              return Focus(
+                skipTraversal: true,
+                onKeyEvent: (node, event) {
+                  if (event is KeyDownEvent &&
+                      event.logicalKey == LogicalKeyboardKey.contextMenu) {
+                    unawaited(
+                      deleteScheduleWithConfirmation(
+                        context: context,
+                        ref: ref,
+                        reg: reg,
+                        schedule: s,
+                      ),
+                    );
+                    return KeyEventResult.handled;
+                  }
+                  return KeyEventResult.ignored;
+                },
+                child: ListTile(
+                  selected: s.id == selectedId,
+                  leading: const Icon(Icons.event_note_outlined),
+                  title: Text(
+                    '${formatDateTimeWithWeekdayJst(s.start)} '
+                    '${channelDisplayName(channels, s.channel)}',
+                  ),
+                  subtitle: Text(
+                    '${formatTimeJst(s.start)}〜${formatTimeJst(s.end)}'
+                    ' (${formatDurationSeconds(s.durationSeconds)})'
+                    ' 画質 ${qualityModeLabel(s.desiredQualityMode)}'
+                    '${s.title != null ? ' ${s.title}' : ''}'
+                    '${isAutoPickedSchedule(ref, reg, s) ? ' ・ 自動' : ''}',
+                  ),
+                  trailing: s.priorityFlag != 0
+                      ? const Icon(Icons.priority_high, size: 18)
+                      : null,
+                  onTap: () => onSelect(s, twoPane),
                 ),
-                subtitle: Text(
-                  '${formatTimeJst(s.start)}〜${formatTimeJst(s.end)}'
-                  ' (${formatDurationSeconds(s.durationSeconds)})'
-                  ' 画質 ${qualityModeLabel(s.desiredQualityMode)}'
-                  '${s.title != null ? ' ${s.title}' : ''}'
-                  '${isAutoPickedSchedule(ref, reg, s) ? ' ・ 自動' : ''}',
-                ),
-                trailing: s.priorityFlag != 0
-                    ? const Icon(Icons.priority_high, size: 18)
-                    : null,
-                onTap: () => onSelect(s, twoPane),
               );
             },
           );
@@ -326,28 +406,13 @@ class ScheduleDetailView extends ConsumerWidget {
     );
   }
 
-  Future<void> _delete(BuildContext context, WidgetRef ref) async {
-    final s = schedule;
-    final ok = await confirmDialog(
-      context,
-      title: '予約を削除',
-      message: '${formatDateTimeWithWeekdayJst(s.start)} の予約を削除しますか？',
-    );
-    if (!ok) return;
-    try {
-      await ref
-          .read(deviceServicesProvider(reg))
-          .schedules
-          .deleteSchedule(s.id);
-    } on NasneError catch (e) {
-      if (context.mounted) showSnack(context, userMessageForError(e));
-      return;
-    }
-    ref.invalidate(schedulesProvider(reg));
-    onDeleted?.call();
-    if (context.mounted) {
-      showSnack(context, '予約を削除しました');
-      if (Navigator.of(context).canPop()) Navigator.of(context).pop();
-    }
-  }
+  Future<void> _delete(BuildContext context, WidgetRef ref) =>
+      deleteScheduleWithConfirmation(
+        context: context,
+        ref: ref,
+        reg: reg,
+        schedule: schedule,
+        onDeleted: onDeleted,
+        popAfter: true,
+      );
 }

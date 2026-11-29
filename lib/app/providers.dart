@@ -456,34 +456,45 @@ final playbackBufferProvider = NotifierProvider<PlaybackBufferNotifier, int>(
 
 /// The programme guide's zoom scale (owner request
 /// 2026-11-28; see ui/epg_zoom_policy.dart for the scale
-/// and its range). The state is the scale itself, 1 until
-/// the viewer pinches the guide. Persisted in the
-/// key-value store as a plain double literal; an
+/// and its range). The state is the scale plus whether
+/// it is the viewer's own (EpgZoomSetting): until a
+/// stored value lands — or the viewer pinches — the
+/// guide opens at its viewport's default instead, so a
+/// phone's untouched guide starts at the official
+/// app's density (owner request 2026-11-29). Persisted
+/// in the key-value store as a plain double literal; an
 /// unparseable or out-of-range stored value reads back
-/// clamped or defaulted by the policy, never as an error.
-/// The guide screen watches it, so a restored value
-/// applies as soon as it lands.
-class EpgZoomNotifier extends Notifier<double> {
+/// clamped or defaulted by the policy, never as an
+/// error. The guide screen watches it, so a restored
+/// value applies as soon as it lands.
+class EpgZoomNotifier extends Notifier<EpgZoomSetting> {
   static const _key = 'epg_zoom_scale';
 
   @override
-  double build() {
+  EpgZoomSetting build() {
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
-      state = decodeEpgZoomScale(value);
+      // Nothing stored is not a scale: the setting
+      // stays untouched, and the guide keeps its
+      // viewport default.
+      if (value == null) return;
+      state = EpgZoomSetting(scale: decodeEpgZoomScale(value), isStored: true);
     });
-    return epgDefaultZoomScale;
+    return const EpgZoomSetting(
+      scale: epgDefaultZoomScale,
+      isStored: false,
+    );
   }
 
   Future<void> set(double scale) async {
     final normalized = clampEpgZoomScale(scale);
-    state = normalized;
+    state = EpgZoomSetting(scale: normalized, isStored: true);
     await ref.read(keyValueStoreProvider).write(_key, '$normalized');
   }
 }
 
-final epgZoomProvider = NotifierProvider<EpgZoomNotifier, double>(
+final epgZoomProvider = NotifierProvider<EpgZoomNotifier, EpgZoomSetting>(
   EpgZoomNotifier.new,
 );
 

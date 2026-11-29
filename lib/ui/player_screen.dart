@@ -2326,6 +2326,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       title: _canZap ? widget.zapTargets![_zapIndex].name : _displayTitle,
       onProgrammeAction: _recordOffered ? _programmeAction : null,
       programmeState: _programmeState,
+      playbackRate: _playbackRate,
+      onSelectPlaybackRate: _selectPlaybackRate,
     );
   }
 

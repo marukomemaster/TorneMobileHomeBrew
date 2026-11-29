@@ -19,7 +19,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tmhb/app/providers.dart';
 import 'package:tmhb/app/state.dart';
 import 'package:tmhb/core/core.dart';
+import 'package:tmhb/ui/auto_record_policy.dart';
 import 'package:tmhb/ui/epg_screen.dart';
+import 'package:tmhb/ui/format.dart';
 import 'package:tmhb/ui/live_screen.dart';
 
 // ---------------------------------------------------------------------------
@@ -748,10 +750,16 @@ void main() {
               w is Scrollable && w.axisDirection == AxisDirection.right)));
       // The grid must come to rest exactly on a column boundary,
       // never mid-column (plan 22): the scroll moved, and the
-      // settled offset is a whole number of columns.
+      // settled offset is a whole number of columns. At this
+      // narrow width a column is a third of the grid (390 less
+      // the ruler and its divider), per epg_layout_policy.
       final pixels = scrollable.position.pixels;
       expect(pixels, greaterThan(0));
-      expect(pixels % 172, anyOf(closeTo(0, 1.0), closeTo(172, 1.0)));
+      const columnWidth = 349 / 3;
+      expect(
+        pixels % columnWidth,
+        anyOf(closeTo(0, 1.0), closeTo(columnWidth, 1.0)),
+      );
       // And the position must go idle: a snap simulation that is
       // re-created on completion loops forever and blocks all
       // further pointer input to the grid (plan 23).
@@ -915,7 +923,13 @@ void main() {
               w is Scrollable && w.axisDirection == AxisDirection.right)));
       final pixels = scrollable.position.pixels;
       expect(pixels, greaterThan(0));
-      expect(pixels % 172, anyOf(closeTo(0, 1.0), closeTo(172, 1.0)));
+      // A whole number of columns, at this narrow width a
+      // third of the grid each (see the touch version above).
+      const columnWidth = 349 / 3;
+      expect(
+        pixels % columnWidth,
+        anyOf(closeTo(0, 1.0), closeTo(columnWidth, 1.0)),
+      );
       expect(scrollable.position.activity, isA<IdleScrollActivity>());
     });
 
@@ -1177,7 +1191,14 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
       }
       expect(hPos.pixels, greaterThan(0));
-      expect(hPos.pixels % 172, anyOf(closeTo(0, 1.0), closeTo(172, 1.0)));
+      // A whole number of columns, at this width (430 less the
+      // ruler and its divider) a third of the grid each, per
+      // epg_layout_policy.
+      const columnWidth = 389 / 3;
+      expect(
+        hPos.pixels % columnWidth,
+        anyOf(closeTo(0, 1.0), closeTo(columnWidth, 1.0)),
+      );
       // The snap must come fully to rest (plan 23: a snap physics
       // that keeps re-creating its ballistic simulation leaves the
       // position scrolling forever and the grid stops accepting
@@ -1588,6 +1609,7 @@ void main() {
       _TileMenuFakeSchedules schedules,
       EpgGuide guide, {
       List<LiveBand>? liveBands,
+      InMemoryKeyValueStore? keyValues,
     }) {
       final bundle = DeviceServices(
         deviceInfo: _TileMenuStubDeviceInfo(),
@@ -1602,6 +1624,9 @@ void main() {
         overrides: [
           registrationStoreProvider.overrideWithValue(
             InMemoryRegistrationStore(const [reg]),
+          ),
+          keyValueStoreProvider.overrideWithValue(
+            keyValues ?? InMemoryKeyValueStore(),
           ),
           epgGuideProvider.overrideWith((ref, r) async => guide),
           channelLogosProvider.overrideWith(
@@ -1656,6 +1681,15 @@ void main() {
       await tester.tap(find.text('録画'));
       await tester.pumpAndSettle();
 
+      // The repeat sheet stands between the menu and the
+      // create (owner request 2026-11-29): nothing is
+      // reserved until a choice is made.
+      expect(find.text('一回録画'), findsOneWidget);
+      expect(schedules.created, isEmpty);
+
+      await tester.tap(find.text('一回録画'));
+      await tester.pumpAndSettle();
+
       // The candidate the guide's own creation path builds:
       // the event's start, length and id, on its channel.
       expect(schedules.created, hasLength(1));
@@ -1699,6 +1733,9 @@ void main() {
       expect(find.text('録画予約'), findsNothing);
 
       await tester.tap(find.text('録画'));
+      await tester.pumpAndSettle();
+      // The repeat sheet, as on the long-press path.
+      await tester.tap(find.text('一回録画'));
       await tester.pumpAndSettle();
       expect(schedules.created, hasLength(1));
       expect(find.text('予約を作成しました'), findsOneWidget);
@@ -1855,6 +1892,12 @@ void main() {
         (tester) async {
       final schedules = _TileMenuFakeSchedules();
       final start = DateTime.now().add(const Duration(minutes: 30));
+      // A stored scale pins the density this test measures:
+      // an untouched guide on this narrow surface opens at
+      // its viewport's default (some 15 hours framed), not
+      // at the base density.
+      final keyValues = InMemoryKeyValueStore();
+      await keyValues.write('epg_zoom_scale', '1.0');
       await pumpGuide(
         tester,
         tileHost(
@@ -1867,6 +1910,7 @@ void main() {
               title: 'これからの番組',
             ),
           ),
+          keyValues: keyValues,
         ),
       );
       final tile = find.ancestor(
@@ -1891,6 +1935,220 @@ void main() {
       // The fingers doubled their distance: the tile is
       // twice as tall (30 minutes at 4.8 px/min).
       expect(tester.getSize(tile).height, closeTo(143, 1.5));
+    });
+
+    testWidgets('an untouched guide on this phone frames some '
+        'fifteen hours', (tester) async {
+      final schedules = _TileMenuFakeSchedules();
+      final start = DateTime.now().add(const Duration(minutes: 30));
+      await pumpGuide(
+        tester,
+        tileHost(
+          schedules,
+          tileGuide(
+            EpgEvent(
+              eventId: 1,
+              start: start,
+              duration: const Duration(minutes: 60),
+              title: '一時間の番組',
+            ),
+          ),
+        ),
+      );
+      final tile = find.ancestor(
+        of: find.text('一時間の番組'),
+        matching: find.byType(InkWell),
+      );
+      expect(tile, findsOneWidget);
+      // At the classic base density an hour stands 143px
+      // tall and the grid shows some four and a half hours;
+      // the viewport default (epg_zoom_policy.dart) frames
+      // 900 minutes in the grid's height, so the hour tile
+      // stands near 44px here.
+      expect(tester.getSize(tile).height, inInclusiveRange(36, 54));
+    });
+
+    testWidgets('録画 from the menu offers repeats, and 毎週 '
+        'registers an auto record rule', (tester) async {
+      final schedules = _TileMenuFakeSchedules();
+      final keyValues = InMemoryKeyValueStore();
+      final start = DateTime.now().add(const Duration(days: 2));
+      await pumpGuide(
+        tester,
+        tileHost(
+          schedules,
+          tileGuide(
+            EpgEvent(
+              eventId: 1,
+              start: start,
+              duration: const Duration(minutes: 30),
+              title: 'これからの番組',
+            ),
+          ),
+          keyValues: keyValues,
+        ),
+      );
+
+      await tester.longPress(find.text('これからの番組'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('録画'));
+      await tester.pumpAndSettle();
+
+      // The sheet names the mechanism on its face and
+      // offers the official app's repeats.
+      expect(
+        find.text('繰り返しは「おまかせ録画」のルールとして登録されます'),
+        findsOneWidget,
+      );
+      expect(find.text('毎日'), findsOneWidget);
+      expect(find.text('月〜土'), findsOneWidget);
+      expect(find.text('月〜金'), findsOneWidget);
+      expect(schedules.created, isEmpty);
+
+      await tester.tap(find.textContaining('毎週'));
+      await tester.pumpAndSettle();
+
+      // The rule landed in the rule store: the programme's
+      // title as its keyword, on its channel, on its own
+      // JST weekday, enabled.
+      final rules = decodeAutoRecordRules(
+        await keyValues.read('auto_record_rules'),
+      );
+      expect(rules, hasLength(1));
+      expect(rules.single.keyword, 'これからの番組');
+      expect(rules.single.channel?.serviceId, 0x3333);
+      expect(rules.single.weekdays, {jstWallClock(start).weekday});
+      expect(rules.single.enabled, isTrue);
+      // And the confirmation names the mechanism.
+      expect(
+        find.textContaining('おまかせ録画ルールとして登録しました（毎週'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('the grid scrolls continuously across midnight '
+        'into the next day, and the day chip follows', (tester) async {
+      final schedules = _TileMenuFakeSchedules();
+      // Two future days (JST dates as UTC-midnight dates,
+      // the screen's convention), clear of today so the
+      // grid opens at the span's start.
+      final nowJst = jstWallClock(DateTime.now());
+      final day1 = DateTime.utc(
+        nowJst.year,
+        nowJst.month,
+        nowJst.day,
+      ).add(const Duration(days: 3));
+      final day2 = day1.add(const Duration(days: 1));
+      DateTime at(DateTime day, int hour, int minute) =>
+          day.add(Duration(hours: hour - 9, minutes: minute));
+      String chipLabel(DateTime day) =>
+          '${day.month}/${day.day} '
+          '(${formatWeekdayJst(day.add(const Duration(hours: 9)))})';
+      Finder chip(DateTime day) => find.widgetWithText(ChoiceChip, chipLabel(day));
+      final guide = EpgGuide(
+        broadcastingType: 2,
+        services: [
+          EpgServiceGuide(
+            channel: _channel,
+            events: [
+              EpgEvent(
+                eventId: 1,
+                start: at(day1, 23, 0),
+                duration: const Duration(minutes: 30),
+                title: '初日の番組',
+              ),
+              EpgEvent(
+                eventId: 2,
+                start: at(day2, 3, 0),
+                duration: const Duration(minutes: 30),
+                title: '翌日の番組',
+              ),
+            ],
+          ),
+        ],
+      );
+      await pumpGuide(tester, tileHost(schedules, guide));
+
+      // The first day is the selected one, and the next
+      // day's programme sits far below the fold.
+      expect(tester.widget<ChoiceChip>(chip(day1)).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(chip(day2)).selected, isFalse);
+      final nextDayTile = find.text('翌日の番組');
+      expect(nextDayTile, findsOneWidget);
+      expect(tester.getCenter(nextDayTile).dy, greaterThan(844));
+
+      // Scroll down in steps, across the midnight
+      // boundary, until the next day's programme nears
+      // the top of the grid — the viewport's top is then
+      // inside the next day, hours past the boundary the
+      // scroll crossed without any day switch.
+      for (var i = 0; i < 20; i++) {
+        if (tester.getCenter(nextDayTile).dy <= 300) break;
+        await tester.timedDragFrom(
+          const Offset(200, 600),
+          const Offset(0, -100),
+          const Duration(milliseconds: 300),
+        );
+        await tester.pumpAndSettle();
+      }
+      expect(tester.getCenter(nextDayTile).dy, inInclusiveRange(140, 330));
+      // The selector's highlight followed the scroll into
+      // the next day.
+      expect(tester.widget<ChoiceChip>(chip(day2)).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(chip(day1)).selected, isFalse);
+    });
+
+    testWidgets('tapping a day chip jumps the continuous grid '
+        'to that day', (tester) async {
+      final schedules = _TileMenuFakeSchedules();
+      final nowJst = jstWallClock(DateTime.now());
+      final day1 = DateTime.utc(
+        nowJst.year,
+        nowJst.month,
+        nowJst.day,
+      ).add(const Duration(days: 3));
+      final day2 = day1.add(const Duration(days: 1));
+      DateTime at(DateTime day, int hour, int minute) =>
+          day.add(Duration(hours: hour - 9, minutes: minute));
+      final guide = EpgGuide(
+        broadcastingType: 2,
+        services: [
+          EpgServiceGuide(
+            channel: _channel,
+            events: [
+              EpgEvent(
+                eventId: 1,
+                start: at(day1, 23, 0),
+                duration: const Duration(minutes: 30),
+                title: '初日の番組',
+              ),
+              EpgEvent(
+                eventId: 2,
+                start: at(day2, 0, 30),
+                duration: const Duration(minutes: 30),
+                title: '翌日の番組',
+              ),
+            ],
+          ),
+        ],
+      );
+      await pumpGuide(tester, tileHost(schedules, guide));
+      final nextDayTile = find.text('翌日の番組');
+      expect(tester.getCenter(nextDayTile).dy, greaterThan(844));
+
+      await tester.tap(
+        find.widgetWithText(
+          ChoiceChip,
+          '${day2.month}/${day2.day} '
+          '(${formatWeekdayJst(day2.add(const Duration(hours: 9)))})',
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // The grid stands at the picked day: its early
+      // programme is on screen with no scrolling at all.
+      expect(tester.getCenter(nextDayTile).dy, inInclusiveRange(200, 820));
     });
 
     testWidgets('a programme that has ended offers no menu; the hold '

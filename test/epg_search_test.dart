@@ -523,6 +523,14 @@ void main() {
       await tester.tap(find.text('録画'));
       await tester.pumpAndSettle();
 
+      // The repeat sheet stands between the menu and the
+      // create (owner request 2026-11-29), as on the guide.
+      expect(find.text('一回録画'), findsOneWidget);
+      expect(schedules.created, isEmpty);
+
+      await tester.tap(find.text('一回録画'));
+      await tester.pumpAndSettle();
+
       // The candidate the guide's own creation path builds:
       // the event's start, length and id, on its channel.
       expect(schedules.created, hasLength(1));
@@ -554,6 +562,9 @@ void main() {
       expect(find.text('録画予約'), findsNothing);
 
       await tester.tap(find.text('録画'));
+      await tester.pumpAndSettle();
+      // The repeat sheet, as on the long-press path.
+      await tester.tap(find.text('一回録画'));
       await tester.pumpAndSettle();
       expect(schedules.created, hasLength(1));
       expect(find.text('予約を作成しました'), findsOneWidget);
@@ -606,6 +617,8 @@ void main() {
       await tester.longPress(find.widgetWithText(ListTile, '明日のドラマ'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('録画'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('一回録画'));
       await tester.pumpAndSettle();
 
       expect(schedules.created, isEmpty);

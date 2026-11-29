@@ -29,9 +29,11 @@
 /// recorded-titles list's row menu's kin: an observing
 /// pointer listener over the row, a right click answered
 /// at once and a touch hold timed from the same listener,
-/// and showMenu at the press point. The reservation runs
-/// the shared guide-event create (see recordGuideEvent)
-/// and reports its outcome with that path's wording; the
+/// and showMenu at the press point. 録画 runs the guide
+/// tile's record flow (see
+/// recordGuideEventWithRepeatChoice): the repeat sheet,
+/// then the shared guide-event create for 一回録画 or a
+/// generated auto record rule for a repeat; the
 /// un-reservation runs the guide detail's delete flow
 /// (confirmAndDeleteGuideReservation). A programme that
 /// has already ended offers no menu at all: the detail
@@ -55,7 +57,6 @@ import 'epg_screen.dart';
 import 'epg_search.dart';
 import 'format.dart';
 import 'live_screen.dart';
-import 'player_record_policy.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
@@ -114,21 +115,22 @@ class _EpgSearchScreenState extends ConsumerState<EpgSearchScreen> {
     });
   }
 
-  /// Reserves a result row's programme from its menu:
-  /// the shared guide-event create (see recordGuideEvent),
-  /// with the outcome reported in that path's wording —
-  /// the same feedback the live player's record action
-  /// gives. (The create's `unavailable` outcome cannot
-  /// occur here: the hit already carries its event.)
+  /// Records a result row's programme from its menu:
+  /// the guide tile's flow (see
+  /// recordGuideEventWithRepeatChoice) — the repeat
+  /// sheet first, then 一回録画 through the shared
+  /// guide-event create, reported in that path's
+  /// wording, or a repeat as the auto record rule the
+  /// choice generates.
   Future<void> _recordHit(EpgSearchHit hit) async {
-    final result = await recordGuideEvent(
+    await recordGuideEventWithRepeatChoice(
+      context,
       ref: ref,
       reg: widget.reg,
       channel: hit.channel,
+      channelName: hit.channelName,
       event: hit.event,
     );
-    if (!mounted) return;
-    showSnack(context, liveRecordResultMessage(result));
   }
 
   EpgSearchIndex _indexFor(EpgGuide? terrestrial, EpgGuide? bs, EpgGuide? cs) {

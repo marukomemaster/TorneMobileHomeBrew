@@ -25,6 +25,14 @@ library;
 /// ten seconds back, ten seconds forward.
 const Duration skipSeekStep = Duration(seconds: 10);
 
+/// The step the recorded screen's minute skip buttons
+/// seek by (owner request 2026-11-29): a minute back, a
+/// minute forward — the coarse companion to
+/// [skipSeekStep]'s fine step, for crossing a programme
+/// segment the ten-second step would take six presses to
+/// cross.
+const Duration minuteSeekStep = Duration(minutes: 1);
+
 /// Whether an mpv `seekable` property value reports a
 /// seekable stream. mpv answers "yes" / "no"; anything
 /// else (an empty string before the demuxer settles, an

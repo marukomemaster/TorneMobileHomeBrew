@@ -79,6 +79,7 @@ library;
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -881,7 +882,9 @@ class _TitleListState extends ConsumerState<_TitleList> {
 /// One row of the title list: the tile itself, under an
 /// observing pointer listener that opens the title's menu
 /// — 再生 and 削除 — on a right click or a touch long
-/// press (owner request 2026-11-26).
+/// press (owner request 2026-11-26), or on the remote's
+/// menu key while the row holds the focus (owner request
+/// 2026-11-29; see _onRowKeyEvent).
 ///
 /// The arrangement is the viewing screen's (see the player
 /// screen's channel-list menu): the listener only observes
@@ -1055,53 +1058,83 @@ class _TitleRowState extends ConsumerState<_TitleRow> {
     widget.onSelect(widget.title, widget.twoPane);
   }
 
+  /// The remote's menu key (owner request 2026-11-29):
+  /// while this row holds the focus, the key opens the
+  /// same menu a right click or a long press opens,
+  /// anchored at the row's centre. The Fire TV remote's
+  /// menu (≡) button is Android's KEYCODE_MENU, which
+  /// Flutter delivers as LogicalKeyboardKey.contextMenu.
+  /// The handler rides a focus wrapper around the row
+  /// (see build): a key event reaches it only when the
+  /// row's own focus subtree did not claim the key, so
+  /// the menu opens exactly when this row is the focused
+  /// one — never for another row, and never while focus
+  /// sits anywhere else on the screen. Whether the key
+  /// truly arrives as contextMenu on the unit is a
+  /// real-device check still outstanding; nothing else in
+  /// the app uses the key, so a unit that delivers
+  /// something else simply keeps today's behaviour.
+  KeyEventResult _onRowKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.contextMenu) {
+      final box = context.findRenderObject();
+      if (box is RenderBox && box.hasSize) {
+        unawaited(
+          _showTitleMenu(box.localToGlobal(box.size.center(Offset.zero))),
+        );
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = widget.title;
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerDown: _onRowPointerDown,
-      onPointerMove: _onRowPointerMove,
-      onPointerUp: _onRowPointerEnd,
-      onPointerCancel: _onRowPointerEnd,
-      child: ListTile(
-        selected: widget.selected,
-        // The official app's compact shape (owner request
-        // 2026-11-28): a dense row, the title held to two
-        // lines, the when-and-where to one — a long title
-        // no longer stretches its row over its neighbours.
-        dense: true,
-        visualDensity: VisualDensity.compact,
-        leading: _TitleLeading(reg: widget.reg, title: t),
-        title: Text(
-          t.title,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
+    return Focus(
+      skipTraversal: true,
+      onKeyEvent: _onRowKeyEvent,
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: _onRowPointerDown,
+        onPointerMove: _onRowPointerMove,
+        onPointerUp: _onRowPointerEnd,
+        onPointerCancel: _onRowPointerEnd,
+        child: ListTile(
+          selected: widget.selected,
+          // The official app's compact shape (owner request
+          // 2026-11-28): a dense row, the title held to two
+          // lines, the when-and-where to one — a long title
+          // no longer stretches its row over its neighbours.
+          dense: true,
+          visualDensity: VisualDensity.compact,
+          leading: _TitleLeading(reg: widget.reg, title: t),
+          title: Text(t.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+          subtitle: Text(
+            '${t.scheduledStart != null ? formatDateTimeJst(t.scheduledStart!) : ''}'
+            '${t.scheduledDurationSeconds != null ? ' (${formatDurationSeconds(t.scheduledDurationSeconds!)})' : ''}'
+            '${t.channelName != null ? ' ${t.channelName}' : ''}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (t.protectFlag) const Icon(Icons.lock, size: 16),
+              if (t.newFlag)
+                const Padding(
+                  padding: EdgeInsets.only(left: 4),
+                  child: Icon(Icons.fiber_new, size: 18),
+                ),
+              if (t.copyCountRemaining != null)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Text('残り ${t.copyCountRemaining} 回'),
+                ),
+            ],
+          ),
+          onTap: _handleTap,
         ),
-        subtitle: Text(
-          '${t.scheduledStart != null ? formatDateTimeJst(t.scheduledStart!) : ''}'
-          '${t.scheduledDurationSeconds != null ? ' (${formatDurationSeconds(t.scheduledDurationSeconds!)})' : ''}'
-          '${t.channelName != null ? ' ${t.channelName}' : ''}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (t.protectFlag) const Icon(Icons.lock, size: 16),
-            if (t.newFlag)
-              const Padding(
-                padding: EdgeInsets.only(left: 4),
-                child: Icon(Icons.fiber_new, size: 18),
-              ),
-            if (t.copyCountRemaining != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 6),
-                child: Text('残り ${t.copyCountRemaining} 回'),
-              ),
-          ],
-        ),
-        onTap: _handleTap,
       ),
     );
   }
@@ -1274,8 +1307,11 @@ class TitleDetailPage extends ConsumerWidget {
   }
 }
 
-/// The title detail: merged XSRS + DIDL information and the playback
-/// action. When the title carries a mobile resource alongside the
+/// The title detail: the playback action block directly
+/// under the heading — quality choice, play, delete
+/// (owner request 2026-11-29; the block closed the page
+/// before) — over the merged XSRS + DIDL information.
+/// When the title carries a mobile resource alongside the
 /// original, a playback quality choice is offered (plan 33); the
 /// choice starts from the saved playback quality — the original
 /// quality until one is saved — and writes changes back to it.
@@ -1381,15 +1417,16 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
     return ListView(
       padding: const EdgeInsets.all(16),
       // TV: D-pad traversal can only move to children the
-      // sliver has laid out, and the stretch between the
-      // protection switch and the play controls — the size /
-      // resume / quality rows plus the description sections —
-      // is far longer than the default cache extent, so focus
-      // stopped dead at the switch and the play button could
-      // never be reached by remote (measured on a real unit:
-      // the gap is ~750 px). Lay out the whole page up front;
-      // it is a page of text, so the cost is negligible. The
-      // standard variant keeps the default extent.
+      // sliver has laid out, and the page is long — the
+      // protection switch sits below every field and
+      // description section, far past the default cache
+      // extent from the action block at the top, so focus
+      // would stop dead before ever reaching it (the same
+      // trap the play button sat in before it moved up,
+      // measured on a real unit at ~750 px). Lay out the
+      // whole page up front; it is a page of text, so the
+      // cost is negligible. The standard variant keeps the
+      // default extent.
       scrollCacheExtent: ref.watch(appVariantProvider).isTv
           ? const ScrollCacheExtent.pixels(3000)
           : null,
@@ -1402,6 +1439,71 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
           child: Text(t.title, style: Theme.of(context).textTheme.titleLarge),
         ),
         const SizedBox(height: 12),
+        // The action block — quality choice, play, delete —
+        // sits directly under the heading (owner request
+        // 2026-11-29): it used to close the page, below
+        // every field and description, so on the TV the
+        // remote had to be walked the whole page before
+        // anything could be played. The order inside the
+        // block is the order of use: choose the quality,
+        // play, and — the owner's word — delete may ride
+        // along at the top too; its confirmation still
+        // asks first, as it always has. The block is the
+        // shared layout's, not the TV variant's alone:
+        // this view is one widget for every variant, and
+        // the primary action belongs near the heading on
+        // touch screens too, so the move is made for all
+        // of them rather than forking the layout by
+        // variant.
+        if (mobileRes != null) ...[
+          Text('再生画質', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          SegmentedButton<bool>(
+            segments: [
+              ButtonSegment(value: false, label: Text(originalLabel)),
+              const ButtonSegment(value: true, label: Text('モバイル')),
+            ],
+            selected: {useMobile},
+            onSelectionChanged: (selection) {
+              setState(() => _useMobileChoice = selection.first);
+              ref.read(playbackQualityProvider.notifier).set(selection.first);
+            },
+          ),
+          const SizedBox(height: 16),
+        ],
+        FilledButton.icon(
+          onPressed: _starting ? null : () => _play(context, ref),
+          icon: const Icon(Icons.play_arrow),
+          label: const Text('再生'),
+        ),
+        // The credential note shows only while no pair is
+        // imported (plan 86.2): as a permanent fixture it told
+        // people who had already imported that they still had
+        // something to do. While the state is loading nothing
+        // is shown, so the text never flickers in and out.
+        if (credentialsMissing) ...[
+          const SizedBox(height: 8),
+          const Text('録画の再生には資格情報のインポートが必要です。'),
+        ],
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: () => deleteRecordedTitle(
+            context: context,
+            ref: ref,
+            reg: reg,
+            title: title,
+            onDeleted: widget.onDeleted,
+          ),
+          icon: Icon(
+            Icons.delete_outline,
+            color: Theme.of(context).colorScheme.error,
+          ),
+          label: Text(
+            'このタイトルを削除',
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ),
+        const SizedBox(height: 24),
         if (t.scheduledStart != null)
           FieldRow(
             label: '録画日時',
@@ -1459,55 +1561,6 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
           const SizedBox(height: 4),
           Text(t.longDescription!),
         ],
-        const SizedBox(height: 24),
-        if (mobileRes != null) ...[
-          Text('再生画質', style: Theme.of(context).textTheme.titleSmall),
-          const SizedBox(height: 8),
-          SegmentedButton<bool>(
-            segments: [
-              ButtonSegment(value: false, label: Text(originalLabel)),
-              const ButtonSegment(value: true, label: Text('モバイル')),
-            ],
-            selected: {useMobile},
-            onSelectionChanged: (selection) {
-              setState(() => _useMobileChoice = selection.first);
-              ref.read(playbackQualityProvider.notifier).set(selection.first);
-            },
-          ),
-          const SizedBox(height: 16),
-        ],
-        FilledButton.icon(
-          onPressed: _starting ? null : () => _play(context, ref),
-          icon: const Icon(Icons.play_arrow),
-          label: const Text('再生'),
-        ),
-        // The credential note shows only while no pair is
-        // imported (plan 86.2): as a permanent fixture it told
-        // people who had already imported that they still had
-        // something to do. While the state is loading nothing
-        // is shown, so the text never flickers in and out.
-        if (credentialsMissing) ...[
-          const SizedBox(height: 8),
-          const Text('録画の再生には資格情報のインポートが必要です。'),
-        ],
-        const SizedBox(height: 24),
-        OutlinedButton.icon(
-          onPressed: () => deleteRecordedTitle(
-            context: context,
-            ref: ref,
-            reg: reg,
-            title: title,
-            onDeleted: widget.onDeleted,
-          ),
-          icon: Icon(
-            Icons.delete_outline,
-            color: Theme.of(context).colorScheme.error,
-          ),
-          label: Text(
-            'このタイトルを削除',
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
-        ),
       ],
     );
   }

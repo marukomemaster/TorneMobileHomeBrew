@@ -20,6 +20,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tmhb/ui/player_record_policy.dart';
+import 'package:tmhb/ui/player_speed_policy.dart';
 import 'package:tmhb/ui/player_tv_controls.dart';
 import 'package:tmhb/ui/player_tv_controls_policy.dart';
 
@@ -37,6 +38,8 @@ class _Fake {
   final List<Duration> skips = [];
   final List<bool> chapterSeeks = [];
   final List<Duration> seeks = [];
+  final List<double> selectedRates = [];
+  final List<double> appBarRates = [];
 
   Widget build({
     bool live = false,
@@ -45,9 +48,47 @@ class _Fake {
     LiveProgrammeReservationState programmeState =
         LiveProgrammeReservationState.none,
     String title = 'テスト番組',
+    bool withSpeed = false,
+    double playbackRate = 1.0,
+    bool withAppBar = false,
   }) {
     return MaterialApp(
       home: Scaffold(
+        // The player screen's app bar in miniature (owner
+        // report 2026-11-29): the list toggle and the speed
+        // menu, with the screen's own tooltips. The real
+        // player screen cannot be pumped in a widget test —
+        // media_kit's Player needs libmpv, which the test
+        // environment does not have; that is why the repo
+        // holds no player-screen widget tests at all — so
+        // the app-bar reachability of the real controls is
+        // pinned against this composition instead.
+        appBar: withAppBar
+            ? AppBar(
+                actions: [
+                  IconButton(
+                    tooltip: 'タイトル一覧',
+                    icon: const Icon(Icons.list),
+                    onPressed: () {},
+                  ),
+                  PopupMenuButton<double>(
+                    tooltip: '再生速度',
+                    onSelected: appBarRates.add,
+                    itemBuilder: (context) => [
+                      for (final rate in playbackSpeeds)
+                        PopupMenuItem(
+                          value: rate,
+                          child: Text(playbackSpeedLabel(rate)),
+                        ),
+                    ],
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 8),
+                      child: Icon(Icons.speed),
+                    ),
+                  ),
+                ],
+              )
+            : null,
         body: TvVideoControls(
           playingStream: playing.stream,
           positionStream: position.stream,
@@ -71,6 +112,8 @@ class _Fake {
               ? () => programmeActions++
               : null,
           programmeState: programmeState,
+          playbackRate: playbackRate,
+          onSelectPlaybackRate: withSpeed ? selectedRates.add : null,
         ),
       ),
     );
@@ -163,8 +206,10 @@ void main() {
     expect(find.byTooltip('前のチャプター'), findsOneWidget);
     expect(find.byTooltip('次のチャプター'), findsOneWidget);
 
-    // Left from play/pause crosses -10 s to the previous
-    // chapter button.
+    // Left from play/pause crosses -10 s and -1 min to
+    // the previous chapter button.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
@@ -431,6 +476,305 @@ void main() {
 
       expect(find.text('テスト番組'), findsNothing);
       expect(find.byTooltip('再生'), findsOneWidget);
+    });
+  });
+
+  group('the speed button (owner request 2026-11-29)', () {
+    /// Raises the bar the remote's way and leaves the
+    /// remote on the play/pause button.
+    Future<void> raiseBar(WidgetTester tester) async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.pump();
+    }
+
+    testWidgets('a recording shows it right of the skips, and OK cycles '
+        'the rate from normal speed', (tester) async {
+      final fake = _Fake();
+      await tester.pumpWidget(fake.build(withSpeed: true));
+      await raiseBar(tester);
+
+      expect(find.byTooltip('再生速度'), findsOneWidget);
+      expect(find.byIcon(Icons.speed), findsOneWidget);
+      // Normal speed shows no label beside the icon.
+      expect(find.text('1.25倍'), findsNothing);
+
+      // The D-pad walks play/pause -> +10 s -> +1 min ->
+      // the speed button: three rights, and OK asks for
+      // the next rate.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(fake.selectedRates, [1.25]);
+      expect(fake.skips, isEmpty);
+      expect(fake.toggles, 0);
+    });
+
+    testWidgets('a rate above normal speed shows its label, and OK '
+        'advances from it', (tester) async {
+      final fake = _Fake();
+      await tester.pumpWidget(fake.build(withSpeed: true, playbackRate: 1.5));
+      await raiseBar(tester);
+
+      expect(find.text('1.5倍'), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(fake.selectedRates, [2.0]);
+    });
+
+    testWidgets('without a rate callback the button stays out', (tester) async {
+      final fake = _Fake();
+      await tester.pumpWidget(fake.build());
+      await raiseBar(tester);
+
+      expect(find.byTooltip('再生速度'), findsNothing);
+      expect(find.byIcon(Icons.speed), findsNothing);
+    });
+
+    testWidgets('live viewing never shows it, callback or not', (tester) async {
+      final fake = _Fake();
+      await tester.pumpWidget(fake.build(live: true, withSpeed: true));
+      // A side key raises the live bar (up / down belong
+      // to channel zapping while it is down).
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.byTooltip('全画面'), findsOneWidget);
+      expect(find.byTooltip('再生速度'), findsNothing);
+      expect(find.byIcon(Icons.speed), findsNothing);
+    });
+  });
+
+  group('the minute skip buttons (owner request 2026-11-29)', () {
+    testWidgets('they flank the ten-second skips and seek a minute '
+        'through the same skip callback', (tester) async {
+      final fake = _Fake();
+      await tester.pumpWidget(fake.build());
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.byTooltip('1分戻し'), findsOneWidget);
+      expect(find.byTooltip('1分スキップ'), findsOneWidget);
+      // The composed face: the step itself, drawn over
+      // the circular arrow.
+      expect(find.text('60'), findsNWidgets(2));
+
+      // Left twice from play/pause crosses -10 s to
+      // -1 min; OK seeks back a minute.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(fake.skips, [const Duration(minutes: -1)]);
+
+      // Right four times crosses -10 s, play/pause and
+      // +10 s to +1 min; OK seeks forward a minute.
+      for (var i = 0; i < 4; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+      }
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(fake.skips, [
+        const Duration(minutes: -1),
+        const Duration(minutes: 1),
+      ]);
+      expect(fake.toggles, 0);
+    });
+
+    testWidgets('they follow the seekable signal like the ten-second '
+        'skips, and live viewing has neither', (tester) async {
+      final unseekable = _Fake()..seekable.value = false;
+      await tester.pumpWidget(unseekable.build());
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.pump();
+      expect(buttonByTooltip(tester, '1分スキップ').onPressed, isNull);
+      expect(buttonByTooltip(tester, '1分戻し').onPressed, isNull);
+
+      final live = _Fake();
+      await tester.pumpWidget(live.build(live: true));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byTooltip('全画面'), findsOneWidget);
+      expect(find.byTooltip('1分戻し'), findsNothing);
+      expect(find.byTooltip('1分スキップ'), findsNothing);
+    });
+
+    testWidgets('the whole row still fits and walks with every button '
+        'in it', (tester) async {
+      final fake = _Fake();
+      await tester.pumpWidget(
+        fake.build(
+          chapters: const [Duration(seconds: 60), Duration(seconds: 120)],
+          withSpeed: true,
+        ),
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.pump();
+
+      // No overflow at the test surface's width, and
+      // every button of the fullest row is present.
+      expect(tester.takeException(), isNull);
+      for (final tooltip in [
+        '前のチャプター',
+        '1分戻し',
+        '10秒戻し',
+        '再生',
+        '10秒スキップ',
+        '1分スキップ',
+        '次のチャプター',
+        '再生速度',
+        '全画面',
+      ]) {
+        expect(find.byTooltip(tooltip), findsOneWidget, reason: tooltip);
+      }
+
+      // The walk from play/pause to the row's right end:
+      // +10 s, +1 min, next chapter, the speed button,
+      // fullscreen — five rights, each landing on a
+      // working button (the last press toggles
+      // fullscreen).
+      for (var i = 0; i < 5; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+      }
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(fake.fullscreenToggles, 1);
+    });
+  });
+
+  group('the app bar above the controls (owner report 2026-11-29)', () {
+    /// Whether the remote's focus currently sits inside
+    /// [rect], read from the primary focus's own box.
+    bool focusInside(WidgetTester tester, Rect rect) {
+      final focusContext = FocusManager.instance.primaryFocus?.context;
+      final box = focusContext?.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) return false;
+      return rect.contains(box.localToGlobal(box.size.center(Offset.zero)));
+    }
+
+    /// Presses up until the remote's focus is inside the
+    /// app bar (or gives up after [maxPresses]).
+    Future<void> climbToAppBar(WidgetTester tester, Rect appBarRect) async {
+      for (var i = 0; i < 6 && !focusInside(tester, appBarRect); i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+      }
+    }
+
+    testWidgets('the D-pad climbs from the bar to the app bar speed '
+        'button and opens its menu', (tester) async {
+      final fake = _Fake();
+      await tester.pumpWidget(fake.build(withAppBar: true));
+      await tester.pump();
+      final appBarRect = tester.getRect(find.byType(AppBar));
+      final speedRect = tester.getRect(
+        find.ancestor(
+          of: find.byTooltip('再生速度'),
+          matching: find.byWidgetPredicate((w) => w is PopupMenuButton),
+        ),
+      );
+
+      // Raise the bar, then climb: button row -> seek row
+      // -> the app bar.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byTooltip('再生'), findsOneWidget);
+      await climbToAppBar(tester, appBarRect);
+      expect(
+        focusInside(tester, appBarRect),
+        isTrue,
+        reason: 'the D-pad never reached the app bar',
+      );
+
+      // Across the app bar to the speed button.
+      for (var i = 0; i < 4 && !focusInside(tester, speedRect); i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+      }
+      expect(
+        focusInside(tester, speedRect),
+        isTrue,
+        reason: 'the D-pad never reached the speed button',
+      );
+
+      // OK opens the menu, and a rate picked in it is
+      // reported like any app-bar selection.
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('1.5倍'), findsOneWidget);
+      await tester.tap(find.text('1.5倍'));
+      await tester.pumpAndSettle();
+      expect(fake.appBarRates, [1.5]);
+    });
+
+    testWidgets('the auto-hide leaves focus in the app bar, and down '
+        'brings the bar back', (tester) async {
+      final fake = _Fake();
+      await tester.pumpWidget(fake.build(withAppBar: true));
+      await tester.pump();
+      final appBarRect = tester.getRect(find.byType(AppBar));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.pump();
+      await climbToAppBar(tester, appBarRect);
+      expect(focusInside(tester, appBarRect), isTrue);
+
+      // Down returns into the bar while it is up, and up
+      // climbs out again — neither direction loses focus.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(focusInside(tester, appBarRect), isFalse);
+      await climbToAppBar(tester, appBarRect);
+      expect(focusInside(tester, appBarRect), isTrue);
+
+      // The bar times out under the viewer: the bar goes
+      // away, the viewer's place in the app bar stays.
+      await tester.pump(tvControlsHideDelay + const Duration(seconds: 1));
+      await tester.pump();
+      expect(find.byTooltip('再生'), findsNothing);
+      expect(
+        focusInside(tester, appBarRect),
+        isTrue,
+        reason: 'the hide dragged focus out of the app bar',
+      );
+
+      // The app bar keeps its keys (a side key does not
+      // raise the bar under the viewer)…
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      expect(find.byTooltip('再生'), findsNothing);
+      expect(focusInside(tester, appBarRect), isTrue);
+
+      // …and down is the way back: the bar returns, with
+      // focus on play/pause as always.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byTooltip('再生'), findsOneWidget);
+      expect(buttonByTooltip(tester, '再生').focusNode?.hasFocus, isTrue);
     });
   });
 }
