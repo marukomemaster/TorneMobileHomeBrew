@@ -28,6 +28,7 @@ import 'epg_hidden_genres_screen.dart';
 import 'error_messages.dart';
 import 'format.dart';
 import 'hidden_channels_screen.dart';
+import 'player_dialogue_policy.dart';
 import 'player_hwdec_policy.dart';
 import 'player_volume_policy.dart';
 import 'tv_focus.dart';
@@ -303,6 +304,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             isWindows: Platform.isWindows,
           ))
             const VolumeBoostSetting(),
+          // The dialogue enhancement follows the volume
+          // boost's platforms: it answers movies whose
+          // dialogue drowns under the music, and the
+          // player applies the stored choice before open
+          // wherever it can be chosen (see
+          // player_dialogue_policy.dart).
+          if (showsDialogueEnhanceSetting(
+            isAndroid: Platform.isAndroid,
+            isMacOS: Platform.isMacOS,
+            isLinux: Platform.isLinux,
+            isWindows: Platform.isWindows,
+          ))
+            const DialogueEnhanceSetting(),
           SwitchListTile(
             title: const Text('CM自動スキップ'),
             subtitle: const Text('録画再生で、短いチャプター区間をCMとみなして自動で飛ばします'),
@@ -911,5 +925,46 @@ class VolumeBoostSetting extends ConsumerWidget {
     if (picked != null && picked != current) {
       await ref.read(volumeBoostProvider.notifier).set(picked);
     }
+  }
+}
+
+/// The dialogue enhancement toggle: whether playback
+/// runs mpv's dynaudnorm filter, which lifts quiet
+/// passages — dialogue above all — toward the loud ones
+/// (see player_dialogue_policy.dart for the filter, its
+/// parameters and the failure it answers). Shown on
+/// Android and the desktop builds — the settings screen
+/// gates it. A plain switch: the filter is either in
+/// the audio chain or not.
+class DialogueEnhanceSetting extends ConsumerWidget {
+  const DialogueEnhanceSetting({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final enabled = ref.watch(dialogueEnhanceProvider);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('セリフを聞きやすく', style: Theme.of(context).textTheme.titleSmall),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('音響フィルタを有効にする'),
+            value: enabled,
+            onChanged: (value) =>
+                ref.read(dialogueEnhanceProvider.notifier).set(value),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '映画などで、音楽は聞こえるのにセリフが小さいときに、'
+            '静かな部分の音量を持ち上げて音量差を詰めます。'
+            '効果は作品によって異なり、音楽の迫力は少し抑えられます。'
+            '音量ブーストと併用できます。次の再生から反映されます。',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
+      ),
+    );
   }
 }

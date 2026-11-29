@@ -568,6 +568,39 @@ final volumeBoostProvider =
       VolumeBoostNotifier.new,
     );
 
+/// The viewer's dialogue enhancement (see
+/// ui/player_dialogue_policy.dart for the filter and the
+/// failure it answers). The state is a plain bool: on
+/// pins mpv's dynaudnorm filter before open, lifting
+/// quiet passages toward the loud ones. Nothing stored
+/// reads as off, which leaves the audio chain exactly as
+/// it was before this setting existed. The player screen
+/// reads the value as it opens, so a change applies from
+/// the next playback.
+class DialogueEnhanceNotifier extends Notifier<bool> {
+  static const _key = 'dialogue_enhance_enabled';
+
+  @override
+  bool build() {
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final value = await store.read(_key);
+      if (value != null && value == 'true' && !state) state = true;
+    });
+    return false;
+  }
+
+  Future<void> set(bool value) async {
+    state = value;
+    await ref.read(keyValueStoreProvider).write(_key, value ? 'true' : 'false');
+  }
+}
+
+final dialogueEnhanceProvider =
+    NotifierProvider<DialogueEnhanceNotifier, bool>(
+      DialogueEnhanceNotifier.new,
+    );
+
 /// The app store directory (file stores and the debug log
 /// destination, plan 28; location rule in plan 47).
 /// The bootstrap overrides this with the real directory; null in

@@ -199,6 +199,7 @@ import '../core/core.dart';
 import 'player_cache_policy.dart';
 import 'player_chapter_policy.dart';
 import 'player_cm_autoskip_policy.dart';
+import 'player_dialogue_policy.dart';
 import 'player_error_policy.dart';
 import 'player_hwdec_policy.dart';
 import 'player_volume_policy.dart';
@@ -2008,6 +2009,26 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           DiagCategory.playback,
           'player: volume-max=$mpvVolumeMaxProperty'
           '${startVolume != null ? '; volume=$startVolume (boost: ${volumeBoost.name})' : ''}',
+        );
+        // The viewer's dialogue enhancement (see
+        // player_dialogue_policy.dart): on pins mpv's
+        // dynaudnorm filter before open, so quiet
+        // passages — dialogue above all — are lifted
+        // toward the peaks. Off sets nothing and keeps
+        // the audio chain exactly as it was. The filter
+        // is independent of the volume boost above: `af`
+        // and `volume` are separate properties, so an
+        // enhanced playback can be boosted too.
+        final dialogueFilter = mpvAudioFilterPropertyFor(
+          ref.read(dialogueEnhanceProvider),
+        );
+        if (dialogueFilter != null) {
+          await platform.setProperty('af', dialogueFilter);
+        }
+        _diag(
+          DiagCategory.playback,
+          'player: dialogue enhance'
+          '${dialogueFilter != null ? ': af=$dialogueFilter' : ' off'}',
         );
         // mpv's cache follows the playback kind (plans 54
         // and 80; see player_cache_policy). Live keeps it
