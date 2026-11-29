@@ -33,7 +33,21 @@
 /// starts viewing at once (owner request 2026-11-26),
 /// through the same start the detail pane's 視聴 button
 /// runs (see startLiveChannelViewing below).
+///
+/// A right click or a long press opens the channel's menu
+/// (owner request 2026-11-29): on a channel row, and on
+/// the detail pane itself — the viewer pointed at the
+/// detail's 視聴 button expecting the guide tile menu's
+/// 視聴 / 録画 to be there too. The menu's shape is the
+/// guide tile's (showMenu at the press point, see
+/// live_menu_policy.dart for which actions a channel
+/// gets): 視聴する runs the surface's own viewing start,
+/// and 録画 reserves the programme now on air through
+/// the same drive the live player's record action uses,
+/// reported in its wording.
 library;
+
+import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -48,6 +62,7 @@ import 'channel_pins.dart';
 import 'channel_visibility.dart';
 import 'epg_subchannel_visibility.dart';
 import 'format.dart';
+import 'live_menu_policy.dart';
 import 'playback_launcher.dart';
 import 'player_record_policy.dart';
 import 'player_screen.dart';
@@ -170,6 +185,7 @@ class _LiveScreenState extends ConsumerState<LiveScreen> {
                   setState(() => _selectedBandId = bandId),
               onSelect: (channel, twoPane) =>
                   _handleChannelTap(reg, channel, twoPane),
+              onWatch: (channel) => _startViewingFromList(reg, channel),
             ),
     );
   }
@@ -197,6 +213,7 @@ class _LiveList extends ConsumerWidget {
     required this.selectedBandId,
     required this.onSelectBand,
     required this.onSelect,
+    required this.onWatch,
   });
 
   final RegisteredNasne reg;
@@ -204,6 +221,11 @@ class _LiveList extends ConsumerWidget {
   final String? selectedBandId;
   final ValueChanged<String> onSelectBand;
   final void Function(LiveChannel channel, bool twoPane) onSelect;
+
+  /// Starts viewing a channel from its row menu's
+  /// 視聴する: the list's own start (the double-click's),
+  /// at the saved playback quality.
+  final ValueChanged<LiveChannel> onWatch;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -262,32 +284,17 @@ class _LiveList extends ConsumerWidget {
           final listView = ListView(
             children: [
               for (final channel in listedChannels)
-                ListTile(
+                _LiveChannelRow(
+                  reg: reg,
+                  channel: channel,
                   selected: channel.id == selectedId,
-                  // The rows are tightened (owner request
-                  // 2026-11-26): the vertical padding is
-                  // half the plan-95 large-row value and
-                  // the tile density is compact, so more
-                  // channels fit on screen at once —
-                  // measured on a two-line row, 88 down
-                  // to 68 logical pixels. Font sizes are
-                  // untouched and the subtitle keeps its
-                  // two lines, so the channel name and
-                  // the current programme read as before.
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 4,
-                  ),
-                  visualDensity: VisualDensity.compact,
-                  leading: const Icon(Icons.live_tv_outlined),
-                  title: Text(channel.channelName ?? channel.programTitle),
-                  subtitle: Text(
-                    _channelSubtitle(channel),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: _pinToggle(ref, channel, pinnedChannels),
-                  onTap: () => onSelect(channel, twoPane),
+                  twoPane: twoPane,
+                  pinnedChannels: pinnedChannels,
+                  onSelect: onSelect,
+                  onWatch: onWatch,
+                  onTogglePin: (key, pinned) => ref
+                      .read(pinnedChannelsProvider.notifier)
+                      .setPinned(key, !pinned),
                 ),
             ],
           );
@@ -358,6 +365,181 @@ class _LiveList extends ConsumerWidget {
     }, onRetry: () => ref.invalidate(liveChannelsProvider(reg)));
   }
 
+}
+
+/// One channel row of the live list: the channel name and
+/// the programme now on air, its pin toggle, and — behind
+/// a right click or a long press — the channel's menu
+/// (owner request 2026-11-29, see live_menu_policy.dart).
+/// The tap keeps its plain meaning (select in the
+/// two-pane layout, open the detail in the one-pane one;
+/// a second tap in the two-pane layout is the screen's
+/// double-click start), and the hold that opened the menu
+/// leaves a tap tail on the lift, which is swallowed once
+/// so the hold neither selects nor navigates.
+class _LiveChannelRow extends ConsumerStatefulWidget {
+  const _LiveChannelRow({
+    required this.reg,
+    required this.channel,
+    required this.selected,
+    required this.twoPane,
+    required this.pinnedChannels,
+    required this.onSelect,
+    required this.onWatch,
+    required this.onTogglePin,
+  });
+
+  final RegisteredNasne reg;
+  final LiveChannel channel;
+  final bool selected;
+  final bool twoPane;
+  final Set<String> pinnedChannels;
+  final void Function(LiveChannel channel, bool twoPane) onSelect;
+  final ValueChanged<LiveChannel> onWatch;
+
+  /// Flips the pin of the channel with the given key.
+  final void Function(String key, bool pinned) onTogglePin;
+
+  @override
+  ConsumerState<_LiveChannelRow> createState() => _LiveChannelRowState();
+}
+
+class _LiveChannelRowState extends ConsumerState<_LiveChannelRow> {
+  Timer? _longPressTimer;
+  int? _longPressPointer;
+  Offset? _longPressStart;
+
+  /// The last hold opened the menu: the tap the finger's
+  /// lift still delivers is that hold's tail, not a tap
+  /// on the row, and is swallowed once — by whichever of
+  /// the row's actions it lands on (the tile's tap, the
+  /// pin toggle). A fresh press clears a leftover — a
+  /// menu dismissed from its barrier never delivers the
+  /// tap, and the next press on the row is a new gesture,
+  /// not that hold's tail.
+  bool _swallowNextTap = false;
+
+  @override
+  void dispose() {
+    _longPressTimer?.cancel();
+    super.dispose();
+  }
+
+  /// A right click (a secondary mouse button press) on
+  /// the row opens the channel's menu at the press
+  /// point. A touch press starts the hold the long press
+  /// is timed from, the same pair of arrangements as the
+  /// titles list's listener.
+  void _onRowPointerDown(PointerDownEvent event) {
+    if ((event.buttons & kSecondaryMouseButton) != 0) {
+      unawaited(_showChannelMenu(event.position));
+      return;
+    }
+    if ((event.buttons & kPrimaryButton) != 0) {
+      _swallowNextTap = false;
+      if (event.kind == PointerDeviceKind.touch) {
+        _longPressPointer = event.pointer;
+        _longPressStart = event.position;
+        _longPressTimer?.cancel();
+        _longPressTimer = Timer(kLongPressTimeout, _onRowLongPressFired);
+      }
+    }
+  }
+
+  /// The held touch reached the long-press timeout still
+  /// down: open the menu where the press began.
+  void _onRowLongPressFired() {
+    _longPressTimer = null;
+    final start = _longPressStart;
+    _longPressPointer = null;
+    _longPressStart = null;
+    if (start != null && mounted) {
+      unawaited(_showChannelMenu(start));
+    }
+  }
+
+  /// Ends a tracked hold without opening the menu: the
+  /// finger lifted or the press was cancelled before the
+  /// timeout.
+  void _onRowPointerEnd(PointerEvent event) {
+    if (event.pointer != _longPressPointer) return;
+    _longPressTimer?.cancel();
+    _longPressTimer = null;
+    _longPressPointer = null;
+    _longPressStart = null;
+  }
+
+  /// A tracked press that wanders past the touch slop is
+  /// a scroll of the list, not a hold: it stops being a
+  /// long press.
+  void _onRowPointerMove(PointerMoveEvent event) {
+    if (event.pointer != _longPressPointer) return;
+    final start = _longPressStart;
+    if (start != null && (event.position - start).distance > kTouchSlop) {
+      _onRowPointerEnd(event);
+    }
+  }
+
+  /// The channel's menu at [position], the guide tile
+  /// menu's shape: showMenu over a zero-size rect at the
+  /// press point, its items from live_menu_policy. The
+  /// menu always opens — 視聴する is always among its
+  /// actions — so the hold's tap tail is swallowed
+  /// before it opens, as the guide tile's menu swallows
+  /// its own.
+  Future<void> _showChannelMenu(Offset position) async {
+    final channel = widget.channel;
+    final actions = liveMenuActions(
+      programStart: channel.programStart,
+      programEnd: channel.programEnd,
+      now: DateTime.now(),
+      canRecord: _liveChannelCanRecord(channel),
+    );
+    _swallowNextTap = true;
+    final overlay = Overlay.of(context).context.findRenderObject()!;
+    final chosen = await showMenu<LiveMenuAction>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(position.dx, position.dy, 0, 0),
+        Offset.zero & (overlay as RenderBox).size,
+      ),
+      items: [for (final action in actions) liveMenuItem(action)],
+    );
+    if (chosen == null || !mounted) return;
+    switch (chosen) {
+      case LiveMenuAction.watch:
+        widget.onWatch(channel);
+      case LiveMenuAction.record:
+        await _recordChannelProgramme();
+    }
+  }
+
+  /// The menu's 録画: reserves the programme now on air
+  /// on this channel, the live player's record drive and
+  /// its wording (see _recordOnAirProgrammeFromMenu).
+  Future<void> _recordChannelProgramme() async {
+    await _recordOnAirProgrammeFromMenu(
+      context: context,
+      ref: ref,
+      reg: widget.reg,
+      channel: widget.channel,
+    );
+  }
+
+  /// Consumes the hold's tap tail, when one is pending:
+  /// the first of the row's actions the lift delivers to
+  /// eats it and does nothing.
+  bool _consumeSwallow() {
+    if (!_swallowNextTap) return false;
+    _swallowNextTap = false;
+    return true;
+  }
+
+  void _handleTap() {
+    if (_consumeSwallow()) return;
+    widget.onSelect(widget.channel, widget.twoPane);
+  }
+
   /// The row's pin toggle: filled while the channel is
   /// pinned, outlined otherwise, and the choice persists
   /// through the pinned-channels notifier. A channel whose
@@ -365,11 +547,8 @@ class _LiveList extends ConsumerWidget {
   /// (the pin filter's rule), so its toggle is shown
   /// disabled rather than pretending it works — the same
   /// treatment as the 見ないチャンネル page's switches.
-  Widget _pinToggle(
-    WidgetRef ref,
-    LiveChannel channel,
-    Set<String> pinnedChannels,
-  ) {
+  Widget _pinToggle() {
+    final channel = widget.channel;
     final key = liveChannelKeyOf(channel);
     if (key == null) {
       return const IconButton(
@@ -378,14 +557,133 @@ class _LiveList extends ConsumerWidget {
         onPressed: null,
       );
     }
-    final pinned = pinnedChannels.contains(key);
+    final pinned = widget.pinnedChannels.contains(key);
     return IconButton(
       icon: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined),
       tooltip: pinned ? 'ピン留めを外す' : 'ピン留め',
-      onPressed: () =>
-          ref.read(pinnedChannelsProvider.notifier).setPinned(key, !pinned),
+      onPressed: () {
+        if (_consumeSwallow()) return;
+        widget.onTogglePin(key, pinned);
+      },
     );
   }
+
+  @override
+  Widget build(BuildContext context) {
+    final channel = widget.channel;
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _onRowPointerDown,
+      onPointerMove: _onRowPointerMove,
+      onPointerUp: _onRowPointerEnd,
+      onPointerCancel: _onRowPointerEnd,
+      child: ListTile(
+        selected: widget.selected,
+        // The rows are tightened (owner request
+        // 2026-11-26): the vertical padding is
+        // half the plan-95 large-row value and
+        // the tile density is compact, so more
+        // channels fit on screen at once —
+        // measured on a two-line row, 88 down
+        // to 68 logical pixels. Font sizes are
+        // untouched and the subtitle keeps its
+        // two lines, so the channel name and
+        // the current programme read as before.
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 4,
+        ),
+        visualDensity: VisualDensity.compact,
+        leading: const Icon(Icons.live_tv_outlined),
+        title: Text(channel.channelName ?? channel.programTitle),
+        subtitle: Text(
+          _channelSubtitle(channel),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        trailing: _pinToggle(),
+        onTap: _handleTap,
+      ),
+    );
+  }
+}
+
+/// One row of the live channel menu (see
+/// live_menu_policy.dart for which actions a channel
+/// gets, and their order). The words and icons are the
+/// programme guide menu's, so the two menus read alike.
+PopupMenuItem<LiveMenuAction> liveMenuItem(LiveMenuAction action) {
+  final (icon, label) = switch (action) {
+    LiveMenuAction.watch => (Icons.live_tv, '視聴する'),
+    LiveMenuAction.record => (Icons.fiber_manual_record, '録画'),
+  };
+  return PopupMenuItem<LiveMenuAction>(
+    value: action,
+    child: Row(
+      children: [
+        Icon(icon, size: 18),
+        const SizedBox(width: 8),
+        Text(label),
+      ],
+    ),
+  );
+}
+
+/// The programme-guide broadcasting type of a live band
+/// kind: the guide side each measured band has (the
+/// terrestrial / BS / CS guides), null for a band the
+/// guide does not cover.
+int? _broadcastingTypeForKind(LiveBandKind kind) => switch (kind) {
+  LiveBandKind.terrestrial => terrestrialBroadcastingType,
+  LiveBandKind.bs => bsBroadcastingType,
+  LiveBandKind.cs => csBroadcastingType,
+  LiveBandKind.other => null,
+};
+
+/// The broadcasting type of the band [channel] was
+/// listed under, read off the band id the channel
+/// carries: the detail pane holds the channel but not
+/// its band, and the id is the band's own container id.
+int? _liveBroadcastingType(LiveChannel channel) =>
+    _broadcastingTypeForKind(liveBandKindForContainerId(channel.bandId));
+
+/// Whether [channel]'s on-air programme can be recorded
+/// from the live side at all: its band has a programme
+/// guide side and the channel carries the full broadcast
+/// identity the guide is matched on — the same two
+/// conditions the player's zap-target actions ask (see
+/// _liveProgrammeActionsFor). A channel failing either
+/// has nothing the record action could resolve, so its
+/// menu offers no 録画.
+bool _liveChannelCanRecord(LiveChannel channel) =>
+    _liveBroadcastingType(channel) != null &&
+    channel.networkId != null &&
+    channel.transportStreamId != null &&
+    channel.serviceId != null;
+
+/// The live channel menu's 録画 run (owner request
+/// 2026-11-29): the programme now on air on [channel],
+/// reserved through the live player's own record drive —
+/// the on-air event resolved in the guide, then the
+/// shared guide-event create (see _recordOnAirProgramme)
+/// — and reported in that drive's wording, the way the
+/// player's record button reports (liveRecordResultMessage
+/// in a snackbar).
+Future<void> _recordOnAirProgrammeFromMenu({
+  required BuildContext context,
+  required WidgetRef ref,
+  required RegisteredNasne reg,
+  required LiveChannel channel,
+}) async {
+  final broadcastingType = _liveBroadcastingType(channel);
+  if (broadcastingType == null) return;
+  final result = await _recordOnAirProgramme(
+    ref: ref,
+    reg: reg,
+    channel: channel,
+    broadcastingType: broadcastingType,
+  );
+  if (context.mounted) showSnack(context, liveRecordResultMessage(result));
 }
 
 /// The list subtitle: the on-air time range and programme title
@@ -597,12 +895,7 @@ _liveProgrammeActionsFor({
   required LiveBand band,
   required LiveChannel channel,
 }) {
-  final broadcastingType = switch (liveBandKind(band)) {
-    LiveBandKind.terrestrial => terrestrialBroadcastingType,
-    LiveBandKind.bs => bsBroadcastingType,
-    LiveBandKind.cs => csBroadcastingType,
-    _ => null,
-  };
+  final broadcastingType = _broadcastingTypeForKind(liveBandKind(band));
   if (broadcastingType == null ||
       channel.networkId == null ||
       channel.transportStreamId == null ||
@@ -881,6 +1174,18 @@ class LiveChannelDetailPage extends ConsumerWidget {
 /// channel offers a mobile resource. The choice starts from the
 /// saved playback quality — the original quality until one is
 /// saved — and writes changes back to it.
+///
+/// The viewing block — quality choice, 視聴 button, and the
+/// credential note under it — sits directly under the channel
+/// information (owner request 2026-11-29): it used to close
+/// the page below the description sections, so on the phone
+/// the detail had to be scrolled before anything could be
+/// watched. The block is the shared layout's, not one
+/// variant's alone — this view serves the phone's detail
+/// page and the two-pane layouts alike, the title detail's
+/// reasoning (see TitleDetailView). A right click or a long
+/// press anywhere on the pane opens the channel's menu
+/// (see live_menu_policy.dart).
 class LiveChannelDetailView extends ConsumerStatefulWidget {
   const LiveChannelDetailView({
     super.key,
@@ -915,6 +1220,130 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
   /// is re-entrancy-guarded.
   bool _starting = false;
 
+  Timer? _longPressTimer;
+  int? _longPressPointer;
+  Offset? _longPressStart;
+
+  /// The last hold opened the channel menu: the tap the
+  /// finger's lift still delivers is that hold's tail, and
+  /// whichever control it lands on — the 視聴 button, the
+  /// quality choice — swallows it once instead of acting
+  /// on it. A fresh press clears a leftover, the same
+  /// arrangement as the channel rows'.
+  bool _swallowNextTap = false;
+
+  @override
+  void dispose() {
+    _longPressTimer?.cancel();
+    super.dispose();
+  }
+
+  /// A right click (a secondary mouse button press) on
+  /// the pane opens the channel's menu at the press
+  /// point. A touch press starts the hold the long press
+  /// is timed from, the same pair of arrangements as the
+  /// channel rows' listener.
+  void _onDetailPointerDown(PointerDownEvent event) {
+    if ((event.buttons & kSecondaryMouseButton) != 0) {
+      unawaited(_showDetailMenu(event.position));
+      return;
+    }
+    if ((event.buttons & kPrimaryButton) != 0) {
+      _swallowNextTap = false;
+      if (event.kind == PointerDeviceKind.touch) {
+        _longPressPointer = event.pointer;
+        _longPressStart = event.position;
+        _longPressTimer?.cancel();
+        _longPressTimer = Timer(kLongPressTimeout, _onDetailLongPressFired);
+      }
+    }
+  }
+
+  /// The held touch reached the long-press timeout still
+  /// down: open the menu where the press began.
+  void _onDetailLongPressFired() {
+    _longPressTimer = null;
+    final start = _longPressStart;
+    _longPressPointer = null;
+    _longPressStart = null;
+    if (start != null && mounted) {
+      unawaited(_showDetailMenu(start));
+    }
+  }
+
+  /// Ends a tracked hold without opening the menu: the
+  /// finger lifted or the press was cancelled before the
+  /// timeout.
+  void _onDetailPointerEnd(PointerEvent event) {
+    if (event.pointer != _longPressPointer) return;
+    _longPressTimer?.cancel();
+    _longPressTimer = null;
+    _longPressPointer = null;
+    _longPressStart = null;
+  }
+
+  /// A tracked press that wanders past the touch slop is
+  /// a scroll of the detail, not a hold: it stops being a
+  /// long press.
+  void _onDetailPointerMove(PointerMoveEvent event) {
+    if (event.pointer != _longPressPointer) return;
+    final start = _longPressStart;
+    if (start != null && (event.position - start).distance > kTouchSlop) {
+      _onDetailPointerEnd(event);
+    }
+  }
+
+  /// The channel's menu at [position], the guide tile
+  /// menu's shape: showMenu over a zero-size rect at the
+  /// press point, its items from live_menu_policy.
+  /// 視聴する runs this pane's own start — the 視聴
+  /// button's, with this visit's quality choice and the
+  /// busy guard — and 録画 runs the shared record drive.
+  Future<void> _showDetailMenu(Offset position) async {
+    final actions = liveMenuActions(
+      programStart: channel.programStart,
+      programEnd: channel.programEnd,
+      now: DateTime.now(),
+      canRecord: _liveChannelCanRecord(channel),
+    );
+    _swallowNextTap = true;
+    final overlay = Overlay.of(context).context.findRenderObject()!;
+    final chosen = await showMenu<LiveMenuAction>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(position.dx, position.dy, 0, 0),
+        Offset.zero & (overlay as RenderBox).size,
+      ),
+      items: [for (final action in actions) liveMenuItem(action)],
+    );
+    if (chosen == null || !mounted) return;
+    // The chosen action is its own press, not the hold's
+    // tail: the tail was delivered (and swallowed) while
+    // the menu stood open, so a leftover flag must not
+    // eat the action itself.
+    _swallowNextTap = false;
+    switch (chosen) {
+      case LiveMenuAction.watch:
+        await _watch(context, ref);
+      case LiveMenuAction.record:
+        await _recordOnAirProgrammeFromMenu(
+          context: context,
+          ref: ref,
+          reg: reg,
+          channel: channel,
+        );
+    }
+  }
+
+  /// Consumes the hold's tap tail, when one is pending:
+  /// the first control the lift delivers to eats it and
+  /// does nothing.
+  bool _consumeSwallow() {
+    if (!_swallowNextTap) return false;
+    _swallowNextTap = false;
+    return true;
+  }
+
   RegisteredNasne get reg => widget.reg;
   LiveChannel get channel => widget.channel;
 
@@ -934,67 +1363,95 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
         : '元画質 (${resQualityLabel(originalRes!.quality)})';
     final start = ch.programStart;
     final end = ch.programEnd;
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        // TV: the heading and the closing note are display-only;
-        // both hold focus (TvFocusAnchor) so D-pad traversal can
-        // scroll to both ends of the detail (plan 123).
-        TvFocusAnchor(
-          child: Text(
-            ch.programTitle,
-            style: Theme.of(context).textTheme.titleLarge,
+    final description = ch.description;
+    final longDescription = ch.longDescription;
+    final hasLongDescription =
+        longDescription != null && longDescription.isNotEmpty;
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _onDetailPointerDown,
+      onPointerMove: _onDetailPointerMove,
+      onPointerUp: _onDetailPointerEnd,
+      onPointerCancel: _onDetailPointerEnd,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          // TV: the heading is display-only; it holds focus
+          // (TvFocusAnchor) so D-pad traversal can scroll to
+          // the top of the detail, and the last description
+          // text below holds the end anchor the same way
+          // (plan 123; the credential note held it before it
+          // moved up with the viewing block).
+          TvFocusAnchor(
+            child: Text(
+              ch.programTitle,
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
           ),
-        ),
-        const SizedBox(height: 12),
-        if (ch.channelName != null)
-          FieldRow(label: 'チャンネル', value: ch.channelName!),
-        if (start != null && end != null)
-          FieldRow(
-            label: '放送時間',
-            value:
-                '${formatDateTimeWithWeekdayJst(start)}–${formatTimeJst(end)}',
+          const SizedBox(height: 12),
+          if (ch.channelName != null)
+            FieldRow(label: 'チャンネル', value: ch.channelName!),
+          if (start != null && end != null)
+            FieldRow(
+              label: '放送時間',
+              value:
+                  '${formatDateTimeWithWeekdayJst(start)}–${formatTimeJst(end)}',
+            ),
+          if (ch.genre != null) FieldRow(label: 'ジャンル', value: ch.genre!),
+          // The viewing block directly under the channel
+          // information (owner request 2026-11-29): quality
+          // choice, the 視聴 button, and the credential note
+          // riding under the button, as it did at the page's
+          // foot. The description sections follow below.
+          const SizedBox(height: 24),
+          if (mobileRes != null) ...[
+            Text('再生画質', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 8),
+            SegmentedButton<bool>(
+              segments: [
+                ButtonSegment(value: false, label: Text(originalLabel)),
+                const ButtonSegment(value: true, label: Text('モバイル')),
+              ],
+              selected: {useMobile},
+              onSelectionChanged: (selection) {
+                if (_consumeSwallow()) return;
+                setState(() => _useMobileChoice = selection.first);
+                ref
+                    .read(playbackQualityProvider.notifier)
+                    .set(selection.first);
+              },
+            ),
+            const SizedBox(height: 16),
+          ],
+          FilledButton.icon(
+            onPressed: _starting
+                ? null
+                : () {
+                    if (_consumeSwallow()) return;
+                    _watch(context, ref);
+                  },
+            icon: const Icon(Icons.play_arrow),
+            label: const Text('視聴'),
           ),
-        if (ch.genre != null) FieldRow(label: 'ジャンル', value: ch.genre!),
-        if (ch.description != null && ch.description!.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          Text('概要', style: Theme.of(context).textTheme.titleSmall),
-          const SizedBox(height: 4),
-          Text(ch.description!),
-        ],
-        if (ch.longDescription != null && ch.longDescription!.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          Text('詳細', style: Theme.of(context).textTheme.titleSmall),
-          const SizedBox(height: 4),
-          Text(ch.longDescription!),
-        ],
-        const SizedBox(height: 24),
-        if (mobileRes != null) ...[
-          Text('再生画質', style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 8),
-          SegmentedButton<bool>(
-            segments: [
-              ButtonSegment(value: false, label: Text(originalLabel)),
-              const ButtonSegment(value: true, label: Text('モバイル')),
-            ],
-            selected: {useMobile},
-            onSelectionChanged: (selection) {
-              setState(() => _useMobileChoice = selection.first);
-              ref.read(playbackQualityProvider.notifier).set(selection.first);
-            },
-          ),
-          const SizedBox(height: 16),
+          const Text('視聴には DTCP-IP の資格情報が必要です (設定画面からインポートできます)。'),
+          if (description != null && description.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text('概要', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 4),
+            if (hasLongDescription)
+              Text(description)
+            else
+              TvFocusAnchor(child: Text(description)),
+          ],
+          if (longDescription != null && longDescription.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text('詳細', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 4),
+            TvFocusAnchor(child: Text(longDescription)),
+          ],
         ],
-        FilledButton.icon(
-          onPressed: _starting ? null : () => _watch(context, ref),
-          icon: const Icon(Icons.play_arrow),
-          label: const Text('視聴'),
-        ),
-        const SizedBox(height: 8),
-        const TvFocusAnchor(
-          child: Text('視聴には DTCP-IP の資格情報が必要です (設定画面からインポートできます)。'),
-        ),
-      ],
+      ),
     );
   }
 

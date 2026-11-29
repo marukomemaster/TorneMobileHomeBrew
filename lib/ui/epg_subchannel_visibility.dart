@@ -39,7 +39,15 @@ Set<int> bsSubchannelServiceIds(List<Channel> channels) => {
 enum LiveBandKind { terrestrial, bs, cs, other }
 
 LiveBandKind liveBandKind(LiveBand band) =>
-    switch (band.containerId.split('/').last) {
+    liveBandKindForContainerId(band.containerId);
+
+/// The kind of the band with container id [containerId]:
+/// the same reading as [liveBandKind], for a place that
+/// holds the id but not the band — a live channel carries
+/// the id of the band it was listed under (see
+/// LiveChannel.bandId).
+LiveBandKind liveBandKindForContainerId(String containerId) =>
+    switch (containerId.split('/').last) {
       'DTTB' => LiveBandKind.terrestrial,
       'BS' => LiveBandKind.bs,
       'CS' => LiveBandKind.cs,
