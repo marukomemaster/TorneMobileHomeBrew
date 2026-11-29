@@ -13,6 +13,7 @@ import 'package:http/http.dart' as http;
 import '../core/core.dart';
 import '../ui/epg_zoom_policy.dart';
 import '../ui/player_hwdec_policy.dart';
+import '../ui/player_volume_policy.dart';
 import 'ake_socket.dart';
 import 'credential_downloads.dart';
 import 'debug_log.dart';
@@ -534,6 +535,37 @@ class VideoHwdecModeNotifier extends Notifier<VideoHwdecMode> {
 final videoHwdecModeProvider =
     NotifierProvider<VideoHwdecModeNotifier, VideoHwdecMode>(
       VideoHwdecModeNotifier.new,
+    );
+
+/// The viewer's volume boost (see ui/player_volume_policy.dart
+/// for the levels and why the reach past 100% lives in a
+/// settings choice). The state is a VolumeBoost. Nothing
+/// stored reads as no boost, which leaves the playback
+/// volume exactly as it was before this setting existed.
+/// The player screen reads the value as it opens, so a
+/// change applies from the next playback.
+class VolumeBoostNotifier extends Notifier<VolumeBoost> {
+  static const _key = 'volume_boost';
+
+  @override
+  VolumeBoost build() {
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final value = await store.read(_key);
+      state = parseVolumeBoost(value);
+    });
+    return VolumeBoost.none;
+  }
+
+  Future<void> set(VolumeBoost boost) async {
+    state = boost;
+    await ref.read(keyValueStoreProvider).write(_key, boost.name);
+  }
+}
+
+final volumeBoostProvider =
+    NotifierProvider<VolumeBoostNotifier, VolumeBoost>(
+      VolumeBoostNotifier.new,
     );
 
 /// The app store directory (file stores and the debug log

@@ -29,6 +29,7 @@ import 'error_messages.dart';
 import 'format.dart';
 import 'hidden_channels_screen.dart';
 import 'player_hwdec_policy.dart';
+import 'player_volume_policy.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
@@ -275,11 +276,33 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           // this round (plan 126); the desktop builds do not
           // show it.
           if (!isDesktopStorePlatform) const PlaybackBufferSetting(),
-          // The video decode mode is Android only this round
-          // (plan 139): the failure it answers is Android
-          // hardware's, and the desktop builds are out of
-          // scope (see player_hwdec_policy.dart).
-          if (Platform.isAndroid) const VideoHwdecSetting(),
+          // The video decode mode is offered on Android and
+          // the desktop builds (plan 139; widened to desktop
+          // after the owner's Windows audio-only report,
+          // 2026-11-30): the player honours the stored mode
+          // on every platform, so the choice belongs wherever
+          // the decode path can be steered. iOS is the
+          // exception (see player_hwdec_policy.dart).
+          if (showsVideoHwdecSetting(
+            isAndroid: Platform.isAndroid,
+            isMacOS: Platform.isMacOS,
+            isLinux: Platform.isLinux,
+            isWindows: Platform.isWindows,
+          ))
+            const VideoHwdecSetting(),
+          // The volume boost follows the decode mode's
+          // platforms: it answers recordings that play far
+          // too quietly (movies, on the desktop builds
+          // above all), and the player applies the stored
+          // level before open wherever it can be chosen
+          // (see player_volume_policy.dart).
+          if (showsVolumeBoostSetting(
+            isAndroid: Platform.isAndroid,
+            isMacOS: Platform.isMacOS,
+            isLinux: Platform.isLinux,
+            isWindows: Platform.isWindows,
+          ))
+            const VolumeBoostSetting(),
           SwitchListTile(
             title: const Text('CM自動スキップ'),
             subtitle: const Text('録画再生で、短いチャプター区間をCMとみなして自動で飛ばします'),
@@ -716,10 +739,10 @@ class PlaybackBufferSetting extends ConsumerWidget {
 /// The video decode mode choice (plan 139): how much of the
 /// video decoding mpv may hand to the device's hardware
 /// decoder (see player_hwdec_policy.dart for the modes and
-/// the failure they answer). Shown on Android only — the
-/// settings screen gates it — where the hardware paths this
-/// steers live. The tile shows the mode in force; tapping
-/// opens the picker dialog.
+/// the failure they answer). Shown on Android and the
+/// desktop builds — the settings screen gates it — where
+/// the hardware paths this steers live. The tile shows the
+/// mode in force; tapping opens the picker dialog.
 class VideoHwdecSetting extends ConsumerWidget {
   const VideoHwdecSetting({super.key});
 
@@ -798,6 +821,95 @@ class VideoHwdecSetting extends ConsumerWidget {
     );
     if (picked != null && picked != current) {
       await ref.read(videoHwdecModeProvider.notifier).set(picked);
+    }
+  }
+}
+
+/// The volume boost choice: how far past the usual 100%
+/// a playback starts (see player_volume_policy.dart for
+/// the levels and why the reach past 100% lives in this
+/// setting rather than in the player's own controls).
+/// Shown on Android and the desktop builds — the settings
+/// screen gates it. The tile shows the level in force;
+/// tapping opens the picker dialog.
+class VolumeBoostSetting extends ConsumerWidget {
+  const VolumeBoostSetting({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final boost = ref.watch(volumeBoostProvider);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('音量ブースト', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(boost.shortLabel),
+            subtitle: Text(boost.description),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _pickBoost(context, ref, boost),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '5.1ch の映画など、音が極端に小さい録画向けです。'
+            '引き上げるのは再生開始時の音量だけで、'
+            'プレイヤーの音量操作は従来通り 100% までです。'
+            '次の再生から反映されます。',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _pickBoost(
+    BuildContext context,
+    WidgetRef ref,
+    VolumeBoost current,
+  ) async {
+    final picked = await showDialog<VolumeBoost>(
+      context: context,
+      builder: (context) {
+        // TV: the level in force takes focus as the dialog
+        // opens, as in the decode mode picker (plan 134).
+        final tv = isTvVariant(context);
+        return AlertDialog(
+          title: const Text('音量ブースト'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: VolumeBoost.values.length,
+              itemBuilder: (context, index) {
+                final boost = VolumeBoost.values[index];
+                return ListTile(
+                  autofocus: tv && boost == current,
+                  leading: Icon(
+                    boost == current
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                  ),
+                  title: Text(boost.shortLabel),
+                  subtitle: Text(boost.description),
+                  onTap: () => Navigator.pop(context, boost),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('キャンセル'),
+            ),
+          ],
+        );
+      },
+    );
+    if (picked != null && picked != current) {
+      await ref.read(volumeBoostProvider.notifier).set(picked);
     }
   }
 }

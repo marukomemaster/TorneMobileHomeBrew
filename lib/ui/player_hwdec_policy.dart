@@ -31,9 +31,16 @@
 ///    acceleration, and mpv's `hwdec` is pinned to 'no'
 ///    before open.
 ///
-/// The setting is offered on Android only (mobile and TV):
-/// the failure it answers is Android hardware's, and the
-/// desktop builds are out of this round's scope.
+/// The setting is offered on Android (mobile and TV) and
+/// on the desktop builds (Windows / macOS / Linux): the
+/// failure it answers was measured on Android hardware, but
+/// the player honours the stored mode on every platform,
+/// and a Windows viewer hit the same audio-only shape with
+/// no way to steer the decode path (owner report,
+/// 2026-11-30). iOS stays without the choice: its playback
+/// runs through a different hardware decode path, and the
+/// mode has not been measured there (see
+/// [showsVideoHwdecSetting]).
 ///
 /// What an unset value means depends on the variant
 /// ([defaultVideoHwdecMode]): the standard variant reads it
@@ -93,6 +100,19 @@ enum VideoHwdecMode {
 /// is in play; a codec absent from the list is not
 /// hardware-decoded.)
 const String mpeg2SoftwareHwdecCodecs = 'h264,hevc,mpeg4,vp8,vp9,av1';
+
+/// Whether the settings screen offers the decode mode
+/// choice on the running platform: Android and the desktop
+/// platforms (Windows / macOS / Linux) show it; iOS does
+/// not (see the library comment for the reasoning). The
+/// platform flags are passed in rather than read here, so
+/// the gate stays a pure, testable decision.
+bool showsVideoHwdecSetting({
+  required bool isAndroid,
+  required bool isMacOS,
+  required bool isLinux,
+  required bool isWindows,
+}) => isAndroid || isMacOS || isLinux || isWindows;
 
 /// The mode in force when the viewer has stored nothing:
 /// [VideoHwdecMode.auto] on the standard variant,

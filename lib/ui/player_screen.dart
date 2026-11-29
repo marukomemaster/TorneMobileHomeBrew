@@ -201,6 +201,7 @@ import 'player_chapter_policy.dart';
 import 'player_cm_autoskip_policy.dart';
 import 'player_error_policy.dart';
 import 'player_hwdec_policy.dart';
+import 'player_volume_policy.dart';
 import 'player_record_policy.dart';
 import 'player_record_switch_policy.dart';
 import 'player_resume_policy.dart';
@@ -1986,6 +1987,27 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           'player: video hwdec mode: ${_hwdecMode.name}'
           '${hwdecCodecs != null ? '; hwdec-codecs=$hwdecCodecs' : ''}'
           '${hwdec != null ? '; hwdec=$hwdec' : ''}',
+        );
+        // The viewer's volume boost (see
+        // player_volume_policy.dart): volume-max is raised
+        // to the boost ceiling on every start, so a stored
+        // boost level sits inside the range mpv accepts;
+        // the boost itself writes the starting volume only
+        // when one is chosen, so the unboosted path keeps
+        // mpv's default exactly as it was. media_kit's
+        // built-in controls clamp their own adjustments to
+        // 0–100 — this pre-open write is the only reach
+        // past that.
+        await platform.setProperty('volume-max', mpvVolumeMaxProperty);
+        final volumeBoost = ref.read(volumeBoostProvider);
+        final startVolume = mpvVolumePropertyFor(volumeBoost);
+        if (startVolume != null) {
+          await platform.setProperty('volume', startVolume);
+        }
+        _diag(
+          DiagCategory.playback,
+          'player: volume-max=$mpvVolumeMaxProperty'
+          '${startVolume != null ? '; volume=$startVolume (boost: ${volumeBoost.name})' : ''}',
         );
         // mpv's cache follows the playback kind (plans 54
         // and 80; see player_cache_policy). Live keeps it
