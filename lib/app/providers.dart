@@ -571,12 +571,12 @@ final volumeBoostProvider =
 /// The viewer's dialogue enhancement (see
 /// ui/player_dialogue_policy.dart for the filter and the
 /// failure it answers). The state is a plain bool: on
-/// pins mpv's dynaudnorm filter before open, lifting
-/// quiet passages toward the loud ones. Nothing stored
-/// reads as off, which leaves the audio chain exactly as
-/// it was before this setting existed. The player screen
-/// reads the value as it opens, so a change applies from
-/// the next playback.
+/// pins the speech-band equalizer chain before open,
+/// through a guarded apply that can never fail the
+/// start. Nothing stored reads as off, which leaves the
+/// audio chain exactly as it was before this setting
+/// existed. The player screen reads the value as it
+/// opens, so a change applies from the next playback.
 class DialogueEnhanceNotifier extends Notifier<bool> {
   static const _key = 'dialogue_enhance_enabled';
 

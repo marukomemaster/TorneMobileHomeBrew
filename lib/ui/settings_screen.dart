@@ -929,13 +929,15 @@ class VolumeBoostSetting extends ConsumerWidget {
 }
 
 /// The dialogue enhancement toggle: whether playback
-/// runs mpv's dynaudnorm filter, which lifts quiet
-/// passages — dialogue above all — toward the loud ones
-/// (see player_dialogue_policy.dart for the filter, its
-/// parameters and the failure it answers). Shown on
-/// Android and the desktop builds — the settings screen
-/// gates it. A plain switch: the filter is either in
-/// the audio chain or not.
+/// runs the speech-band equalizer chain, which cuts
+/// the low-mid body and lifts the presence band so
+/// dialogue stands out from the music (see
+/// player_dialogue_policy.dart for the filter, the
+/// bundled-build survey behind its choice, and the
+/// failure it answers). Shown on Android and the
+/// desktop builds — the settings screen gates it. A
+/// plain switch: the filter is either in the audio
+/// chain or not.
 class DialogueEnhanceSetting extends ConsumerWidget {
   const DialogueEnhanceSetting({super.key});
 
@@ -958,8 +960,10 @@ class DialogueEnhanceSetting extends ConsumerWidget {
           const SizedBox(height: 8),
           Text(
             '映画などで、音楽は聞こえるのにセリフが小さいときに、'
-            '静かな部分の音量を持ち上げて音量差を詰めます。'
-            '効果は作品によって異なり、音楽の迫力は少し抑えられます。'
+            '声の帯域を持ち上げて聞き取りやすくします。'
+            '効果は作品によって異なり、音楽の厚みは少し抑えられます。'
+            '同梱の再生エンジンでフィルタが使えない場合は、'
+            '再生は通常どおり始まり、このフィルタだけが効きません。'
             '音量ブーストと併用できます。次の再生から反映されます。',
             style: Theme.of(context).textTheme.bodySmall,
           ),

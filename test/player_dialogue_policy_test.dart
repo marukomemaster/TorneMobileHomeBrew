@@ -1,15 +1,19 @@
 /// Dialogue enhancement (owner request, 2026-11-30): an
-/// optional mpv dynaudnorm filter that lifts quiet
-/// passages — dialogue above all — toward the loud ones.
-/// The failure it answers is movies whose background
-/// music comes through clearly while the dialogue is
-/// barely audible; the volume boost cannot fix it,
-/// because it raises everything together and leaves the
-/// dialogue-to-music ratio unchanged. These tests pin
-/// the policy (the filter string, the off path writing
-/// nothing, the platform gate), the notifier's
-/// persistence, and the settings wiring. The design
-/// lives in ui/player_dialogue_policy.dart.
+/// optional mpv equalizer chain that tilts the sound
+/// toward the speech band. The failure it answers is
+/// movies whose background music comes through clearly
+/// while the dialogue is barely audible; the volume
+/// boost cannot fix it, because it raises everything
+/// together and leaves the dialogue-to-music ratio
+/// unchanged. A first version pinned dynaudnorm, which
+/// the bundled libmpv builds do not contain (measured
+/// start failure on Windows, 2026-11-30) — equalizer is
+/// the one audio filter every bundled build carries.
+/// These tests pin the policy (the filter string, the
+/// off path writing nothing, the guarded application,
+/// the platform gate), the notifier's persistence, and
+/// the settings wiring. The design and the build survey
+/// live in ui/player_dialogue_policy.dart.
 library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -29,8 +33,21 @@ Future<void> flush() async {
 
 void main() {
   group('dialogue enhancement policy', () {
-    test('the filter is dynaudnorm with the dialogue frame and smoothing', () {
-      expect(mpvDialogueEnhanceFilter, 'dynaudnorm=f=250:g=15');
+    test('the filter is the equalizer speech-band chain', () {
+      expect(
+        mpvDialogueEnhanceFilter,
+        'equalizer=f=300:t=q:w=1:g=-3,equalizer=f=3000:t=q:w=1:g=5',
+      );
+    });
+
+    test('the filter names no filter the bundled builds lack', () {
+      // Regression pin (measured on Windows, 2026-11-30):
+      // the bundled libmpv builds enable only the
+      // overlay and equalizer libavfilter filters, so
+      // dynaudnorm — the first version's filter — made
+      // mpv reject the af write and aborted the start.
+      expect(mpvDialogueEnhanceFilter, isNot(contains('dynaudnorm')));
+      expect(mpvDialogueEnhanceFilter, isNot(contains('loudnorm')));
     });
 
     test('only an enabled enhancement sets the audio filter', () {
@@ -79,6 +96,39 @@ void main() {
         ),
         isTrue,
       );
+    });
+
+    test('off applies nothing and reports notRequested', () async {
+      var writes = 0;
+      final result = await applyDialogueEnhanceFilter(
+        enabled: false,
+        setAudioFilter: (_) async => writes++,
+      );
+      expect(result, DialogueFilterApplication.notRequested);
+      expect(writes, 0);
+    });
+
+    test('on writes the filter and reports applied', () async {
+      String? written;
+      final result = await applyDialogueEnhanceFilter(
+        enabled: true,
+        setAudioFilter: (filter) async => written = filter,
+      );
+      expect(result, DialogueFilterApplication.applied);
+      expect(written, mpvDialogueEnhanceFilter);
+    });
+
+    test('a rejected write reports rejected instead of throwing', () async {
+      // The measured dynaudnorm failure shape: mpv
+      // refuses the af value and the property write
+      // throws. The application must absorb that — the
+      // open continues without the filter.
+      final result = await applyDialogueEnhanceFilter(
+        enabled: true,
+        setAudioFilter: (_) async =>
+            throw StateError("Option af: 'dynaudnorm' isn't supported."),
+      );
+      expect(result, DialogueFilterApplication.rejected);
     });
 
     test('the setting is not offered on iOS', () {

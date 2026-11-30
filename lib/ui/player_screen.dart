@@ -2011,25 +2011,43 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           '${startVolume != null ? '; volume=$startVolume (boost: ${volumeBoost.name})' : ''}',
         );
         // The viewer's dialogue enhancement (see
-        // player_dialogue_policy.dart): on pins mpv's
-        // dynaudnorm filter before open, so quiet
-        // passages — dialogue above all — are lifted
-        // toward the peaks. Off sets nothing and keeps
-        // the audio chain exactly as it was. The filter
-        // is independent of the volume boost above: `af`
-        // and `volume` are separate properties, so an
-        // enhanced playback can be boosted too.
-        final dialogueFilter = mpvAudioFilterPropertyFor(
-          ref.read(dialogueEnhanceProvider),
+        // player_dialogue_policy.dart): on pins the
+        // speech-band equalizer chain before open. Off
+        // sets nothing and keeps the audio chain exactly
+        // as it was. The filter is independent of the
+        // volume boost above: `af` and `volume` are
+        // separate properties, so an enhanced playback
+        // can be boosted too.
+        //
+        // The write goes through the policy's guarded
+        // apply, never a bare setProperty: a filter the
+        // bundled libmpv rejects must not fail the
+        // start. That is the measured dynaudnorm
+        // failure (Windows, 2026-11-30) — the af write
+        // threw "Option af: 'dynaudnorm' isn't
+        // supported." and the throw aborted the whole
+        // open. A rejection is logged here and the open
+        // continues without the filter.
+        final dialogueApplication = await applyDialogueEnhanceFilter(
+          enabled: ref.read(dialogueEnhanceProvider),
+          setAudioFilter: (filter) => platform.setProperty('af', filter),
         );
-        if (dialogueFilter != null) {
-          await platform.setProperty('af', dialogueFilter);
+        switch (dialogueApplication) {
+          case DialogueFilterApplication.applied:
+            _diag(
+              DiagCategory.playback,
+              'player: dialogue enhance: af=$mpvDialogueEnhanceFilter',
+            );
+          case DialogueFilterApplication.rejected:
+            _diag(
+              DiagCategory.playback,
+              'player: dialogue enhance filter rejected '
+              '(af=$mpvDialogueEnhanceFilter); '
+              'continuing without it',
+            );
+          case DialogueFilterApplication.notRequested:
+            _diag(DiagCategory.playback, 'player: dialogue enhance off');
         }
-        _diag(
-          DiagCategory.playback,
-          'player: dialogue enhance'
-          '${dialogueFilter != null ? ': af=$dialogueFilter' : ' off'}',
-        );
         // mpv's cache follows the playback kind (plans 54
         // and 80; see player_cache_policy). Live keeps it
         // off: with the demuxer cache on, an audio track
