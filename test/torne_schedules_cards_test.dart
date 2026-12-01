@@ -165,4 +165,86 @@ void main() {
     await tester.pumpAndSettle();
     expect(schedules.deleted, ['s1']);
   });
+
+  testWidgets('every torne card stands the same height, however long '
+      'the title or short, and with or without the priority mark', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    RecordSchedule schedule(String id, String? title, {int priority = 0}) {
+      return RecordSchedule(
+        id: id,
+        start: DateTime.parse('2026-12-05T19:00:00+09:00'),
+        durationSeconds: 3600,
+        conditionId: '1',
+        channel: const ScheduleChannel(
+          broadcastingType: 2,
+          channelType: 0,
+          serviceId: 1,
+        ),
+        desiredQualityMode: 100,
+        desiredMatchingId: '0x0,0x0,0x0,0x0',
+        reservationCreatorId: '2000',
+        priorityFlag: priority,
+        recordDestinationId: 'HDD',
+        title: title,
+      );
+    }
+
+    final schedules = [
+      // Uncapped, this title wraps well past two lines at
+      // phone width — the case the owner photographed.
+      schedule('long', '映画「The Crossing／ザ・クロッシング Part II」【金城武主演】完全版'),
+      schedule('short', 'ニュース'),
+      schedule('flagged', 'テスト予約', priority: 1),
+    ];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          torneStyleProvider.overrideWithValue(true),
+          registrationStoreProvider.overrideWithValue(
+            InMemoryRegistrationStore(const [_reg]),
+          ),
+          schedulesProvider.overrideWith((ref, reg) async => schedules),
+          channelsProvider.overrideWith(
+            (ref, reg) async => const [
+              Channel(
+                broadcastingType: 2,
+                networkId: 1,
+                transportStreamId: 1,
+                serviceId: 1,
+                serviceType: 1,
+                channelNumber: 101,
+                serviceName: 'テストテレビ',
+              ),
+            ],
+          ),
+          channelLogosProvider.overrideWith((ref, reg) async => {1: _png}),
+          deviceServicesProvider.overrideWith(
+            (ref, reg) => DeviceServices(
+              deviceInfo: _StubDeviceInfo(),
+              settings: _StubSettings(),
+              schedules: _RecordingSchedules(),
+              titles: _StubTitles(),
+              metadata: _StubMetadata(),
+              live: _StubLive(),
+              playback: const UnsupportedPlaybackEngine(),
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: SchedulesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(Card), findsNWidgets(3));
+    final heights = [
+      for (var i = 0; i < 3; i++)
+        tester.getSize(find.byType(Card).at(i)).height,
+    ];
+    expect(heights[1], heights[0], reason: 'short title: $heights');
+    expect(heights[2], heights[0], reason: 'priority mark: $heights');
+  });
 }

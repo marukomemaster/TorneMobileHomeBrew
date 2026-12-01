@@ -18,6 +18,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tmhb/app/auto_pick_providers.dart';
+import 'package:tmhb/app/auto_record_providers.dart';
 import 'package:tmhb/app/providers.dart';
 import 'package:tmhb/app/remote_cast_providers.dart';
 import 'package:tmhb/app/state.dart';
@@ -45,11 +46,10 @@ Future<Uint8List> _tile(Color a, Color b) async {
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder, const Rect.fromLTWH(0, 0, 96, 96));
   final paint = Paint()
-    ..shader = ui.Gradient.linear(
-      const Offset(0, 0),
-      const Offset(96, 96),
-      [a, b],
-    );
+    ..shader = ui.Gradient.linear(const Offset(0, 0), const Offset(96, 96), [
+      a,
+      b,
+    ]);
   canvas.drawRect(const Rect.fromLTWH(0, 0, 96, 96), paint);
   final image = await recorder.endRecording().toImage(96, 96);
   final data = await image.toByteData(format: ui.ImageByteFormat.png);
@@ -204,6 +204,18 @@ class _FixedMarks extends AutoPickMarksNotifier {
   Map<String, Set<String>> build() => marks;
 }
 
+/// A fixed auto record log for the home preview: one
+/// reservation the latest check just made, so Korosuke's
+/// bubble shows its headline line.
+class _FixedAutoRecordLog extends AutoRecordLogNotifier {
+  _FixedAutoRecordLog(this.entries);
+
+  final List<AutoRecordLogEntry> entries;
+
+  @override
+  List<AutoRecordLogEntry> build() => entries;
+}
+
 /// A registered TV for the remote playback previews: the
 /// sender surfaces key on its presence.
 class _FixedCastTarget extends RemoteCastTargetNotifier {
@@ -234,6 +246,11 @@ class _FixedResident extends RemoteCastResidentNotifier {
 void main() {
   testWidgets('preview: torne home launcher', (tester) async {
     if (!_enabled) return;
+    // Korosuke's sample line: the latest check reserved a
+    // programme just now (the stamp is relative to the
+    // render moment, so the line is the headline candidate
+    // whenever the preview is generated).
+    final now = DateTime.now();
     await _pumpPreview(
       tester,
       const HomeScreen(),
@@ -242,6 +259,25 @@ void main() {
           torneStyleProvider.overrideWithValue(true),
           registrationStoreProvider.overrideWithValue(
             InMemoryRegistrationStore(const [_reg]),
+          ),
+          autoRecordLogProvider.overrideWith(
+            () => _FixedAutoRecordLog([
+              AutoRecordLogEntry(
+                at: now,
+                regName: _reg.friendlyName,
+                kind: AutoRecordLogKind.reserved,
+                title: 'ドキュメント72時間',
+                channelName: 'NHK総合1・札幌',
+                start: now.add(const Duration(days: 1)),
+                ruleText: 'キーワード「72時間」',
+              ),
+            ]),
+          ),
+          schedulesProvider.overrideWith(
+            (ref, reg) async => <RecordSchedule>[],
+          ),
+          titlesProvider.overrideWith2(
+            (reg) => _StaticTitlesNotifier(reg, const []),
           ),
           deviceInfoProvider.overrideWith(
             (ref, reg) async =>
@@ -261,8 +297,8 @@ void main() {
                   internal: true,
                   format: 'xfs',
                   name: '',
-                  usedBytes: 245,
-                  freeBytes: 5,
+                  usedBytes: 5,
+                  freeBytes: 245,
                   totalBytes: 250,
                 ),
               ),
@@ -277,10 +313,26 @@ void main() {
 
   testWidgets('preview: torne titles list', (tester) async {
     if (!_enabled) return;
-    final thumbA = await _tileAsync(tester, const Color(0xFF42A5F5), const Color(0xFF7E57C2));
-    final thumbB = await _tileAsync(tester, const Color(0xFFEF5350), const Color(0xFFFFA726));
-    final thumbC = await _tileAsync(tester, const Color(0xFF66BB6A), const Color(0xFF26A69A));
-    final logo = await _tileAsync(tester, const Color(0xFFECEFF1), const Color(0xFF90A4AE));
+    final thumbA = await _tileAsync(
+      tester,
+      const Color(0xFF42A5F5),
+      const Color(0xFF7E57C2),
+    );
+    final thumbB = await _tileAsync(
+      tester,
+      const Color(0xFFEF5350),
+      const Color(0xFFFFA726),
+    );
+    final thumbC = await _tileAsync(
+      tester,
+      const Color(0xFF66BB6A),
+      const Color(0xFF26A69A),
+    );
+    final logo = await _tileAsync(
+      tester,
+      const Color(0xFFECEFF1),
+      const Color(0xFF90A4AE),
+    );
     RecordedTitle title({
       required String id,
       required String name,
@@ -421,7 +473,11 @@ void main() {
 
   testWidgets('preview: torne schedules list', (tester) async {
     if (!_enabled) return;
-    final logo = await _tileAsync(tester, const Color(0xFFECEFF1), const Color(0xFF90A4AE));
+    final logo = await _tileAsync(
+      tester,
+      const Color(0xFFECEFF1),
+      const Color(0xFF90A4AE),
+    );
     RecordSchedule schedule({
       required String id,
       required String start,
@@ -483,6 +539,17 @@ void main() {
         name: 'ドラマ「静かな午後」 第4話',
       ),
       auto,
+      // A title far past two lines: the fixed-height rows
+      // cut it with an ellipsis and keep this card the same
+      // height as its neighbours (owner request 2026-12-01).
+      schedule(
+        id: 's5',
+        start: '2026-12-04T19:00:00+09:00',
+        minutes: 150,
+        serviceId: 3,
+        quality: 230,
+        name: '映画「The Crossing／ザ・クロッシング Part II」【金城武主演】完全版',
+      ),
     ];
     final markKey = autoRecordProgrammeKey(
       broadcastingType: 2,
@@ -568,7 +635,13 @@ void main() {
     // app itself chooses.
     final now = DateTime.now().toUtc();
     final t0 = DateTime.utc(now.year, now.month, now.day, now.hour);
-    EpgEvent event(int id, int offsetMin, int minutes, String title, int genre) {
+    EpgEvent event(
+      int id,
+      int offsetMin,
+      int minutes,
+      String title,
+      int genre,
+    ) {
       return EpgEvent(
         eventId: id,
         start: t0.add(Duration(minutes: offsetMin)),
@@ -709,7 +782,9 @@ void main() {
     );
     await _pumpPreview(
       tester,
-      Scaffold(body: TitleDetailView(reg: _reg, title: title)),
+      Scaffold(
+        body: TitleDetailView(reg: _reg, title: title),
+      ),
       (child) => ProviderScope(
         overrides: [
           torneStyleProvider.overrideWithValue(true),

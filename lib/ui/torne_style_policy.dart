@@ -31,6 +31,51 @@ import '../app/variant.dart';
 bool useTorneStyle({required bool isTvVariant, required bool isAndroid}) =>
     isAndroid && !isTvVariant;
 
+/// The torne reservation row's text shape (owner request
+/// 2026-12-01, real-device feedback): the title is held to
+/// two lines and the channel / date / span line to two,
+/// and each slot reserves the full two lines even when its
+/// text is shorter, so every card in the list stands the
+/// same height — the uniformity the recorded-titles list
+/// already has, carried to the reservations. A title that
+/// needs more room is cut with an ellipsis; the owner
+/// accepted the cut in exchange for the fixed height.
+const int torneScheduleTitleLines = 2;
+const int torneScheduleSubtitleLines = 2;
+
+/// The home launcher buttons' diameters (owner report
+/// 2026-12-02, from the owner's own side-by-side photos
+/// of this app's home and the official app's home on the
+/// same phone): the first build's buttons measured about
+/// 250/1000 of the screen width against the official
+/// app's 192/1000 (ratio 0.77), and the small buttons
+/// 158 against 136 (ratio 0.86). So the big buttons come
+/// down from 88 to 68 and the small ones from 56 to 48
+/// (see _TorneLauncher in home_screen.dart).
+const double torneHomeBigButtonSize = 68;
+const double torneHomeSmallButtonSize = 48;
+
+/// The gap between two big launcher entries, and with it
+/// the big column's height: five buttons and four gaps.
+/// The small column (three 48s and two 22s) is shorter,
+/// so the big column sets the launcher group's height.
+const double torneHomeBigEntryGap = 16;
+const double torneHomeLauncherGroupHeight =
+    5 * torneHomeBigButtonSize + 4 * torneHomeBigEntryGap;
+
+/// How the home's spare height is shared around the
+/// launcher group (owner report 2026-12-02: with the
+/// group anchored to the bottom, the whole spare height
+/// collected as one void between the Korosuke bubble and
+/// the buttons and the balance read badly). The spare
+/// space is split above and below the group in this
+/// ratio instead, so the group floats in the lower
+/// middle of the screen — still thumb-near, but with
+/// breathing room under it too, and no single void
+/// anywhere on the home.
+const int torneHomeSpaceAboveWeight = 5;
+const int torneHomeSpaceBelowWeight = 4;
+
 /// The torne-style look is in force in this process. Tests
 /// override this provider to pin either side of the gate
 /// without faking the platform.

@@ -5,14 +5,18 @@
 /// its own retry; the app bar refresh reloads everything.
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/auto_record_providers.dart';
 import '../app/state.dart';
 import '../core/core.dart';
 import 'auto_record_screen.dart';
 import 'epg_search_screen.dart';
 import 'format.dart';
+import 'home_korosuke_policy.dart';
 import 'ranking_screen.dart';
 import 'torne_style_policy.dart';
 import 'tv_focus.dart';
@@ -390,6 +394,7 @@ class _TorneHome extends ConsumerWidget {
                   ],
                 ),
               ),
+              _KorosukeBubble(reg: reg),
               Expanded(child: _TorneLauncher(reg: reg)),
               TextButton.icon(
                 onPressed: () => Navigator.of(context).push(
@@ -410,11 +415,15 @@ class _TorneHome extends ConsumerWidget {
   }
 }
 
-/// The launcher's HDD chip: the connected unit's used
-/// percentage over its name, in the official app's dark
-/// chip. Shown only when a usage figure exists — a unit
-/// whose HDD details have not landed (or failed) shows no
-/// chip rather than a made-up number.
+/// The launcher's HDD chip: the connected unit's
+/// remaining (free) percentage over its name, in the
+/// official app's dark chip — the official app's chip
+/// reads remaining, so a nearly empty unit shows 98%,
+/// not 2% (owner report 2026-12-01: the first build
+/// showed used and read backwards). Shown only when a
+/// usage figure exists — a unit whose HDD details have
+/// not landed (or failed) shows no chip rather than a
+/// made-up number.
 class _HddChip extends ConsumerWidget {
   const _HddChip({required this.reg});
 
@@ -424,22 +433,8 @@ class _HddChip extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final details = ref.watch(hddDetailsProvider(reg)).value;
     if (details == null) return const SizedBox.shrink();
-    var totalBytes = 0;
-    var usedBytes = 0;
-    for (final detail in details) {
-      final info = detail.info;
-      if (info == null) continue;
-      // Unmounted / unregistered external drives are not
-      // part of the unit's usable storage (see _HddTile).
-      if (detail.entry.id != 0 &&
-          (!detail.entry.mounted || !detail.entry.registered)) {
-        continue;
-      }
-      totalBytes += info.totalBytes;
-      usedBytes += info.usedBytes;
-    }
-    if (totalBytes <= 0) return const SizedBox.shrink();
-    final percent = (usedBytes * 100 / totalBytes).round();
+    final percent = _hddFreePercent(details);
+    if (percent == null) return const SizedBox.shrink();
     final name = ref.watch(deviceInfoProvider(reg)).value?.name;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -482,12 +477,260 @@ class _HddChip extends ConsumerWidget {
   }
 }
 
+/// The unit's remaining-space percentage over its usable
+/// drives, or null when no drive's figures have landed:
+/// the summation the HDD chip and Korosuke's word share.
+/// Unmounted / unregistered external drives are not part
+/// of the unit's usable storage (see _HddTile).
+int? _hddFreePercent(List<HddDetail> details) {
+  var totalBytes = 0;
+  var freeBytes = 0;
+  for (final detail in details) {
+    final info = detail.info;
+    if (info == null) continue;
+    if (detail.entry.id != 0 &&
+        (!detail.entry.mounted || !detail.entry.registered)) {
+      continue;
+    }
+    totalBytes += info.totalBytes;
+    freeBytes += info.freeBytes;
+  }
+  if (totalBytes <= 0) return null;
+  return (freeBytes * 100 / totalBytes).round();
+}
+
+/// Korosuke's speech bubble (owner request 2026-12-02):
+/// one line from the assistant about what the app knows,
+/// in the space the bottom-anchored launcher leaves at
+/// the top of the home — the official app's mascot bubble
+/// re-cast with this app's own assistant (the name
+/// Korosuke and a code-drawn avatar disc; no Sony artwork).
+/// Which line, of the candidates the facts support, is
+/// the pure policy's call (home_korosuke_policy.dart);
+/// this widget only gathers the facts from the providers
+/// the home already reads, plus the title list for the
+/// unwatched count. A fact whose fetch has not landed
+/// drops its line rather than guessing, and the greeting
+/// always remains, so the bubble is never empty. A tap
+/// cycles to the next candidate when there is more than
+/// one. The bubble sits above the launcher's Expanded, so
+/// it keeps its place on short screens and the launcher
+/// scrolls under it, as it already did.
+class _KorosukeBubble extends ConsumerStatefulWidget {
+  const _KorosukeBubble({required this.reg});
+
+  final RegisteredNasne reg;
+
+  @override
+  ConsumerState<_KorosukeBubble> createState() => _KorosukeBubbleState();
+}
+
+class _KorosukeBubbleState extends ConsumerState<_KorosukeBubble> {
+  int _index = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final reg = widget.reg;
+    final now = DateTime.now();
+    final log = ref.watch(autoRecordLogProvider);
+    final latest = korosukeLatestCheckReservation(
+      [
+        for (final e in log)
+          KorosukeLogLine(
+            at: e.at,
+            regName: e.regName,
+            createdReservation:
+                e.kind == AutoRecordLogKind.reserved ||
+                e.kind == AutoRecordLogKind.auto,
+            byAutoPick: e.kind == AutoRecordLogKind.auto,
+            title: e.title,
+          ),
+      ],
+      regName: reg.friendlyName,
+      now: now,
+    );
+    final schedules = ref.watch(schedulesProvider(reg)).value;
+    final today = schedules == null
+        ? null
+        : korosukeTodaySchedules(schedules, now);
+    final stage = ref.watch(titlesProvider(reg)).value;
+    final hdd = ref.watch(hddDetailsProvider(reg)).value;
+    final lines = korosukeLines(
+      KorosukeFacts(
+        autoRecordedTitle: latest?.title,
+        autoRecordedByAutoPick: latest?.byAutoPick ?? false,
+        todayScheduleCount: today?.count ?? 0,
+        nextScheduleStart: today?.nextStart,
+        nextScheduleTitle: today?.nextTitle,
+        unwatchedCount: stage?.titles.where((t) => t.newFlag).length,
+        hddFreePercent: hdd == null ? null : _hddFreePercent(hdd),
+      ),
+      now,
+    );
+    final index = _index % lines.length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const _KorosukeAvatar(),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                // The bubble's tail: a white diamond tucked
+                // behind the bubble's left edge, pointing
+                // at the avatar.
+                Positioned(
+                  left: -5,
+                  top: 14,
+                  child: Transform.rotate(
+                    angle: math.pi / 4,
+                    child: Container(
+                      width: 12,
+                      height: 12,
+                      decoration: const BoxDecoration(
+                        color: Colors.white,
+                        border: Border(
+                          left: BorderSide(color: TornePalette.cardBorder),
+                          bottom: BorderSide(color: TornePalette.cardBorder),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Material(
+                  color: Colors.white,
+                  elevation: 1,
+                  shadowColor: Colors.black26,
+                  borderRadius: BorderRadius.circular(14),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: lines.length > 1
+                        ? () => setState(
+                            () => _index = (_index + 1) % lines.length,
+                          )
+                        : null,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: TornePalette.cardBorder),
+                      ),
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 9),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Text(
+                                'コロ助',
+                                style: TextStyle(
+                                  color: TornePalette.slate,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const Spacer(),
+                              if (lines.length > 1)
+                                Text(
+                                  '${index + 1}/${lines.length}',
+                                  style: const TextStyle(
+                                    color: TornePalette.labelGrey,
+                                    fontSize: 10,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            lines[index],
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: TornePalette.slate,
+                              fontSize: 13.5,
+                              height: 1.35,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Korosuke's avatar: a glossy disc in the ranking
+/// buttons' pink ramp with the character コ, drawn in
+/// code — the assistant has no artwork in the app, and
+/// none is bundled for this.
+class _KorosukeAvatar extends StatelessWidget {
+  const _KorosukeAvatar();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 40,
+      height: 40,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: TornePalette.rankingPink,
+          stops: [0, 0.55, 1],
+        ),
+        border: Border.all(color: Colors.white, width: 2),
+        boxShadow: const [
+          BoxShadow(color: Colors.black26, blurRadius: 6, offset: Offset(0, 3)),
+        ],
+      ),
+      child: const Center(
+        child: Text(
+          'コ',
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 17,
+            fontWeight: FontWeight.w700,
+            shadows: [Shadow(color: Colors.black38, offset: Offset(0, 1))],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// The launcher's two button columns. The big buttons are
 /// the five main destinations; the small ones are the
 /// reservation list, the auto-record rules and settings —
 /// the side column of the official home, with this app's
 /// おまかせ録画 in it (the feature the reskin must keep in
 /// reach, owner request 2026-12-01).
+///
+/// The spare height of the space the group is given is
+/// split around it — five parts above, four below (see
+/// torneHomeSpaceAboveWeight in torne_style_policy.dart)
+/// — so the group floats in the lower middle of the
+/// screen, thumb-near like the official home's, with no
+/// single void collecting anywhere (owner reports
+/// 2026-12-02: the centred first build left the dead
+/// space at the bottom, the bottom-anchored second build
+/// left it all between the Korosuke bubble and the
+/// buttons, and both read as unbalanced). The split is
+/// computed from the measured space, not flexed, because
+/// the group lives in a scroll view whose height is
+/// unbounded. The two columns keep their relative
+/// arrangement — the small column stays centred on the
+/// big one — only the whole group moves. On a screen too
+/// short for the group, the spare space is already zero
+/// and the group scrolls instead of overflowing.
 class _TorneLauncher extends ConsumerWidget {
   const _TorneLauncher({required this.reg});
 
@@ -497,9 +740,8 @@ class _TorneLauncher extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     void selectTab(int index) =>
         ref.read(tabIndexProvider.notifier).select(index);
-    void push(Widget page) => Navigator.of(
-      context,
-    ).push(MaterialPageRoute(builder: (_) => page));
+    void push(Widget page) =>
+        Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
 
     final big = <_TorneBigEntry>[
       _TorneBigEntry(
@@ -558,33 +800,64 @@ class _TorneLauncher extends ConsumerWidget {
         onTap: () => selectTab(AppTabs.settings),
       ),
     ];
-    return Row(
-      children: [
-        Expanded(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              for (var i = 0; i < big.length; i++) ...[
-                if (i > 0) const SizedBox(height: 16),
-                big[i],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // The spare height, shared above and below the
+        // group by the policy weights; zero on a screen
+        // too short for the group, which then scrolls.
+        // The trailing 4 under the group is part of its
+        // footprint, so it comes off the spare first.
+        final spare =
+            constraints.maxHeight - torneHomeLauncherGroupHeight - 4;
+        final above = spare > 0
+            ? spare *
+                  torneHomeSpaceAboveWeight /
+                  (torneHomeSpaceAboveWeight + torneHomeSpaceBelowWeight)
+            : 0.0;
+        final below = spare > 0 ? spare - above : 0.0;
+        return SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Column(
+              children: [
+                SizedBox(height: above),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < big.length; i++) ...[
+                            if (i > 0)
+                              const SizedBox(height: torneHomeBigEntryGap),
+                            big[i],
+                          ],
+                        ],
+                      ),
+                    ),
+                    SizedBox(
+                      width: 84,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < small.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 22),
+                            small[i],
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                ),
+                SizedBox(height: below),
+                const SizedBox(height: 4),
               ],
-            ],
+            ),
           ),
-        ),
-        SizedBox(
-          width: 84,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              for (var i = 0; i < small.length; i++) ...[
-                if (i > 0) const SizedBox(height: 22),
-                small[i],
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
-      ],
+        );
+      },
     );
   }
 }
@@ -636,7 +909,7 @@ class _TorneBigEntry extends StatelessWidget {
         ),
         const SizedBox(width: 12),
         _GlossyButton(
-          size: 88,
+          size: torneHomeBigButtonSize,
           icon: icon,
           ramp: ramp,
           semanticLabel: english,
@@ -670,7 +943,7 @@ class _TorneSmallEntry extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         _GlossyButton(
-          size: 56,
+          size: torneHomeSmallButtonSize,
           icon: icon,
           ramp: ramp,
           semanticLabel: label,

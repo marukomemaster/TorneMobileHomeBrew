@@ -265,6 +265,38 @@ class _QualityChip extends StatelessWidget {
   }
 }
 
+/// A text held to exactly [lines] lines of height: the
+/// visible text is capped at [lines] with an ellipsis, and
+/// an invisible stack of blank lines reserves the full
+/// height when the text is shorter, so the slot's height
+/// never depends on its content (see torneScheduleTitleLines
+/// for why the torne reservation rows want this). Both
+/// texts take the ambient style — inside a tile, the
+/// title/subtitle style — so their line heights agree by
+/// construction.
+class _FixedLinesText extends StatelessWidget {
+  const _FixedLinesText({required this.text, required this.lines});
+
+  final String text;
+  final int lines;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        ExcludeSemantics(
+          child: Text(
+            '\n' * (lines - 1),
+            maxLines: lines,
+            style: const TextStyle(color: Colors.transparent),
+          ),
+        ),
+        Text(text, maxLines: lines, overflow: TextOverflow.ellipsis),
+      ],
+    );
+  }
+}
+
 class _ScheduleList extends ConsumerWidget {
   const _ScheduleList({
     required this.reg,
@@ -366,21 +398,33 @@ class _ScheduleList extends ConsumerWidget {
                 // Nothing is dropped — the classic row's date,
                 // channel, span, quality and auto mark all
                 // still appear, rearranged.
-                title: Text(
-                  torne
-                      ? _torneScheduleTitle(s, channel, channels)
-                      : '${formatDateTimeWithWeekdayJst(s.start)} '
-                            '${channelDisplayName(channels, s.channel)}',
-                ),
-                subtitle: Text(
-                  torne
-                      ? _torneScheduleSubtitle(ref, reg, s, channels)
-                      : '${formatTimeJst(s.start)}〜${formatTimeJst(s.end)}'
-                            ' (${formatDurationSeconds(s.durationSeconds)})'
-                            ' 画質 ${qualityModeLabel(s.desiredQualityMode)}'
-                            '${s.title != null ? ' ${s.title}' : ''}'
-                            '${isAutoPickedSchedule(ref, reg, s) ? ' ・ 自動' : ''}',
-                ),
+                // The torne row's two text slots are each
+                // held to a fixed two lines (see
+                // _FixedLinesText), so a long title can no
+                // longer stretch its card over its
+                // neighbours; the classic row keeps its
+                // free-wrapping texts.
+                title: torne
+                    ? _FixedLinesText(
+                        text: _torneScheduleTitle(s, channel, channels),
+                        lines: torneScheduleTitleLines,
+                      )
+                    : Text(
+                        '${formatDateTimeWithWeekdayJst(s.start)} '
+                        '${channelDisplayName(channels, s.channel)}',
+                      ),
+                subtitle: torne
+                    ? _FixedLinesText(
+                        text: _torneScheduleSubtitle(ref, reg, s, channels),
+                        lines: torneScheduleSubtitleLines,
+                      )
+                    : Text(
+                        '${formatTimeJst(s.start)}〜${formatTimeJst(s.end)}'
+                        ' (${formatDurationSeconds(s.durationSeconds)})'
+                        ' 画質 ${qualityModeLabel(s.desiredQualityMode)}'
+                        '${s.title != null ? ' ${s.title}' : ''}'
+                        '${isAutoPickedSchedule(ref, reg, s) ? ' ・ 自動' : ''}',
+                      ),
                 trailing: torne
                     ? Row(
                         mainAxisSize: MainAxisSize.min,
