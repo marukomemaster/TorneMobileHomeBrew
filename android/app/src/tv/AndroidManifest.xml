@@ -12,7 +12,28 @@
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="false"/>
+
+    <!-- Resident mode for the cast receiver (owner request
+         2026-12-01): a foreground service keeps this process
+         alive after the viewer leaves the app. The service
+         type is connectedDevice — the service exists to hear
+         a network-connected phone — which also keeps it out
+         of the dataSync foreground-service timeout Android 15
+         imposes. Both permissions are TV-edition only: the
+         standard edition has no resident service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
+
     <application
         android:label="torne mobile HB TV"
-        tools:replace="android:label"/>
+        tools:replace="android:label">
+        <!-- Implemented in this flavor's source set
+             (RemoteCastResidentService.kt); the standard
+             edition does not contain it. Not exported: only
+             this app's own bridge starts and stops it. -->
+        <service
+            android:name="com.markun.tmhb.RemoteCastResidentService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice"/>
+    </application>
 </manifest>

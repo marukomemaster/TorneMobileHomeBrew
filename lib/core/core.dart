@@ -7,6 +7,7 @@ library;
 
 export 'app_version.dart';
 export 'playback_buffer.dart';
+export 'remote_cast.dart';
 export 'endpoints.dart';
 export 'errors.dart';
 export 'diagnostics.dart';

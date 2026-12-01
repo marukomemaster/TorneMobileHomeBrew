@@ -56,6 +56,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app/bs_epg_providers.dart';
 import '../app/cs_epg_providers.dart';
 import '../app/providers.dart';
+import '../app/remote_cast_providers.dart';
 import '../app/state.dart';
 import '../core/core.dart';
 import 'channel_pins.dart';
@@ -66,6 +67,7 @@ import 'live_menu_policy.dart';
 import 'playback_launcher.dart';
 import 'player_record_policy.dart';
 import 'player_screen.dart';
+import 'remote_cast_screen.dart';
 import 'schedules_screen.dart' show twoPaneBreakpoint;
 import 'tv_focus.dart';
 import 'widgets.dart';
@@ -1435,6 +1437,29 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
           ),
           const SizedBox(height: 8),
           const Text('視聴には DTCP-IP の資格情報が必要です (設定画面からインポートできます)。'),
+          // Remote playback (owner request 2026-12-01):
+          // start this channel on the paired TV instead
+          // of here. Shown only where the sender runs, a
+          // TV is registered, and the channel carries its
+          // full broadcast triple — the identity the
+          // command names it by.
+          if (ref.watch(remoteCastSenderEnabledProvider) &&
+              ref.watch(remoteCastTargetProvider) != null &&
+              ch.networkId != null &&
+              ch.transportStreamId != null &&
+              ch.serviceId != null) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _starting
+                  ? null
+                  : () {
+                      if (_consumeSwallow()) return;
+                      _watchOnTv(context, ref);
+                    },
+              icon: const Icon(Icons.tv_outlined),
+              label: const Text('TVで再生'),
+            ),
+          ],
           if (description != null && description.isNotEmpty) ...[
             const SizedBox(height: 12),
             Text('概要', style: Theme.of(context).textTheme.titleSmall),
@@ -1451,6 +1476,22 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
             TvFocusAnchor(child: Text(longDescription)),
           ],
         ],
+      ),
+    );
+  }
+
+  /// Sends this channel to the paired TV (remote
+  /// playback): the TV resolves the broadcast triple
+  /// against the unit and starts viewing there.
+  Future<void> _watchOnTv(BuildContext context, WidgetRef ref) async {
+    await sendRemoteCastCommand(
+      context,
+      ref,
+      RemoteCastCommand.playLive(
+        unitHost: reg.host,
+        networkId: channel.networkId!,
+        transportStreamId: channel.transportStreamId!,
+        serviceId: channel.serviceId!,
       ),
     );
   }

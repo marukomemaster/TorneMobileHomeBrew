@@ -1,10 +1,13 @@
 /// The title detail's action block (owner request
-/// 2026-11-29): the playback quality choice, the play
-/// button and the delete button sit directly under the
-/// heading — in that order — instead of closing the
-/// page below every field and description, so playback
-/// is reachable without scrolling the page (on the TV,
-/// without walking the remote down the whole detail).
+/// 2026-11-29): the play button, the delete button and
+/// the playback quality choice sit directly under the
+/// heading instead of closing the page below every
+/// field and description, so playback is reachable
+/// without scrolling the page (on the TV, without
+/// walking the remote down the whole detail). Inside
+/// the block the order is play, TVで再生 (where shown),
+/// delete, and the quality choice last (owner request
+/// 2026-12-01, numbered on the remote-cast preview).
 /// The metadata fields follow below the block. The view
 /// is one shared widget, so the order holds on every
 /// variant.
@@ -75,7 +78,7 @@ double _top(WidgetTester tester, Finder finder) => tester.getTopLeft(finder).dy;
 
 void main() {
   testWidgets('on TV the block sits under the heading, in the order '
-      'quality, play, delete, above every field', (tester) async {
+      'play, delete, quality, above every field', (tester) async {
     await _pumpDetail(
       tester,
       variant: AppVariant.tv,
@@ -89,12 +92,12 @@ void main() {
     final deleteTop = _top(tester, find.text('このタイトルを削除'));
     final firstFieldTop = _top(tester, find.text('録画日時'));
 
-    expect(qualityTop, lessThan(playTop));
     expect(playTop, lessThan(deleteTop));
-    expect(deleteTop, lessThan(firstFieldTop));
+    expect(deleteTop, lessThan(qualityTop));
+    expect(qualityTop, lessThan(firstFieldTop));
     // The whole block is on the first screen: no scroll
     // stands between the viewer and playback.
-    expect(deleteTop, lessThan(1080));
+    expect(qualityTop, lessThan(1080));
   });
 
   testWidgets('the D-pad reaches play within a few steps of the '
@@ -137,8 +140,10 @@ void main() {
 
     final playTop = _top(tester, find.widgetWithText(FilledButton, '再生'));
     final deleteTop = _top(tester, find.text('このタイトルを削除'));
+    final qualityTop = _top(tester, find.text('再生画質'));
     final firstFieldTop = _top(tester, find.text('録画日時'));
     expect(playTop, lessThan(deleteTop));
-    expect(deleteTop, lessThan(firstFieldTop));
+    expect(deleteTop, lessThan(qualityTop));
+    expect(qualityTop, lessThan(firstFieldTop));
   });
 }

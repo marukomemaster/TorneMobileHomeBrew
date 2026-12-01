@@ -20,6 +20,7 @@ import 'error_messages.dart';
 import 'auto_record_policy.dart';
 import 'format.dart';
 import 'schedule_form.dart';
+import 'torne_style_policy.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
@@ -148,6 +149,122 @@ Future<void> deleteScheduleWithConfirmation({
   }
 }
 
+/// The channel a reservation's [ScheduleChannel] refers
+/// to, matched on broadcasting type and service — the
+/// torne rows' source for the channel number.
+Channel? _channelFor(List<Channel> channels, ScheduleChannel sc) {
+  for (final c in channels) {
+    if (c.broadcastingType == sc.broadcastingType &&
+        c.serviceId == sc.serviceId) {
+      return c;
+    }
+  }
+  return null;
+}
+
+/// The station logo bytes for a reservation's channel, from
+/// the band's logo map. CS has no logo provider (unmeasured),
+/// so a CS reservation's row leads with its number instead.
+List<int>? _logoFor(
+  ScheduleChannel sc,
+  Map<int, List<int>> terrestrialLogos,
+  Map<int, List<int>> bsLogos,
+) {
+  return switch (sc.broadcastingType) {
+    bsBroadcastingType => bsLogos[sc.serviceId],
+    csBroadcastingType => null,
+    _ => terrestrialLogos[sc.serviceId],
+  };
+}
+
+/// The torne row's leading: the station logo when the band
+/// provides one, else the channel number, else the classic
+/// icon.
+Widget _torneScheduleLeading({
+  required Channel? channel,
+  required List<int>? logoBytes,
+}) {
+  if (logoBytes != null) {
+    return Image.memory(
+      Uint8List.fromList(logoBytes),
+      height: 24,
+      fit: BoxFit.contain,
+      filterQuality: FilterQuality.high,
+      errorBuilder: (_, _, _) => const Icon(Icons.event_note_outlined),
+    );
+  }
+  if (channel?.channelNumber != null) {
+    return Text(
+      '${channel!.channelNumber}',
+      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+    );
+  }
+  return const Icon(Icons.event_note_outlined);
+}
+
+/// The torne row's title line: the channel number ahead of
+/// the programme title (the channel name when the
+/// reservation carries no title of its own).
+String _torneScheduleTitle(
+  RecordSchedule s,
+  Channel? channel,
+  List<Channel> channels,
+) {
+  final name = s.title ?? channelDisplayName(channels, s.channel);
+  final number = channel?.channelNumber;
+  return number == null ? name : '$number $name';
+}
+
+/// The torne row's second line: the channel (when the
+/// title line carries a programme title), the date and the
+/// start–end span, and the auto-record mark. The quality is
+/// not here — it rides as the row's badge (see
+/// _QualityChip).
+String _torneScheduleSubtitle(
+  WidgetRef ref,
+  RegisteredNasne reg,
+  RecordSchedule s,
+  List<Channel> channels,
+) {
+  final parts = <String>[
+    if (s.title != null) channelDisplayName(channels, s.channel),
+    '${formatDateTimeWithWeekdayJst(s.start)}〜${formatTimeJst(s.end)}',
+    '(${formatDurationSeconds(s.durationSeconds)})',
+  ];
+  return parts.join(' ') +
+      (isAutoPickedSchedule(ref, reg, s) ? ' ・ 自動' : '');
+}
+
+/// The torne row's quality badge: the DR / 3倍 label in a
+/// bordered chip at the row's right edge — the official
+/// list's film-frame badge, approximated with a frame and
+/// the same label (the label itself is the measured one,
+/// qualityModeLabel).
+class _QualityChip extends StatelessWidget {
+  const _QualityChip({required this.mode});
+
+  final int mode;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        border: Border.all(color: TornePalette.labelGrey),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        qualityModeLabel(mode),
+        style: const TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: TornePalette.slate,
+        ),
+      ),
+    );
+  }
+}
+
 class _ScheduleList extends ConsumerWidget {
   const _ScheduleList({
     required this.reg,
@@ -181,7 +298,19 @@ class _ScheduleList extends ConsumerWidget {
         ? (ref.watch(csChannelsProvider(reg)).value ?? const <Channel>[])
         : const <Channel>[];
     final channels = [...terrestrial, ...bs, ...cs];
-    return asyncSection(schedules, (list) {
+    // The torne-style rows (torne_style_policy.dart) also
+    // read the station logos: terrestrial and BS have them,
+    // CS has none (unmeasured).
+    final torne = ref.watch(torneStyleProvider);
+    final terrestrialLogos = torne
+        ? (ref.watch(channelLogosProvider(reg)).value ??
+              const <int, List<int>>{})
+        : const <int, List<int>>{};
+    final bsLogos = torne && needsBs
+        ? (ref.watch(bsChannelLogosProvider(reg)).value ??
+              const <int, List<int>>{})
+        : const <int, List<int>>{};
+    final section = asyncSection(schedules, (list) {
       if (list.isEmpty) {
         return const Center(child: Text('予約はありません'));
       }
@@ -215,6 +344,80 @@ class _ScheduleList extends ConsumerWidget {
               // the key truly arrives as contextMenu on
               // the unit is a real-device check still
               // outstanding (see the titles list's note).
+              final channel = torne
+                  ? _channelFor(channels, s.channel)
+                  : null;
+              final tile = ListTile(
+                selected: s.id == selectedId,
+                leading: torne
+                    ? _torneScheduleLeading(
+                        channel: channel,
+                        logoBytes: _logoFor(
+                          s.channel,
+                          terrestrialLogos,
+                          bsLogos,
+                        ),
+                      )
+                    : const Icon(Icons.event_note_outlined),
+                // The torne row follows the official list's
+                // shape: number + programme title first, then
+                // channel, date and span, with the quality as
+                // a badge at the right (see _QualityChip).
+                // Nothing is dropped — the classic row's date,
+                // channel, span, quality and auto mark all
+                // still appear, rearranged.
+                title: Text(
+                  torne
+                      ? _torneScheduleTitle(s, channel, channels)
+                      : '${formatDateTimeWithWeekdayJst(s.start)} '
+                            '${channelDisplayName(channels, s.channel)}',
+                ),
+                subtitle: Text(
+                  torne
+                      ? _torneScheduleSubtitle(ref, reg, s, channels)
+                      : '${formatTimeJst(s.start)}〜${formatTimeJst(s.end)}'
+                            ' (${formatDurationSeconds(s.durationSeconds)})'
+                            ' 画質 ${qualityModeLabel(s.desiredQualityMode)}'
+                            '${s.title != null ? ' ${s.title}' : ''}'
+                            '${isAutoPickedSchedule(ref, reg, s) ? ' ・ 自動' : ''}',
+                ),
+                trailing: torne
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _QualityChip(mode: s.desiredQualityMode),
+                          if (s.priorityFlag != 0)
+                            const Padding(
+                              padding: EdgeInsets.only(left: 6),
+                              child: Icon(Icons.priority_high, size: 18),
+                            ),
+                        ],
+                      )
+                    : (s.priorityFlag != 0
+                          ? const Icon(Icons.priority_high, size: 18)
+                          : null),
+                onTap: () => onSelect(s, twoPane),
+              );
+              // The torne shape: the tile rides on a white
+              // rounded card over the pale backdrop. The
+              // focus wrapper encloses the card exactly as
+              // it enclosed the bare tile, so the menu key
+              // behaves as before.
+              final Widget content = torne
+                  ? Card(
+                      margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                      color: Colors.white,
+                      elevation: 1,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: const BorderSide(
+                          color: TornePalette.cardBorder,
+                        ),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: tile,
+                    )
+                  : tile;
               return Focus(
                 skipTraversal: true,
                 onKeyEvent: (node, event) {
@@ -232,25 +435,7 @@ class _ScheduleList extends ConsumerWidget {
                   }
                   return KeyEventResult.ignored;
                 },
-                child: ListTile(
-                  selected: s.id == selectedId,
-                  leading: const Icon(Icons.event_note_outlined),
-                  title: Text(
-                    '${formatDateTimeWithWeekdayJst(s.start)} '
-                    '${channelDisplayName(channels, s.channel)}',
-                  ),
-                  subtitle: Text(
-                    '${formatTimeJst(s.start)}〜${formatTimeJst(s.end)}'
-                    ' (${formatDurationSeconds(s.durationSeconds)})'
-                    ' 画質 ${qualityModeLabel(s.desiredQualityMode)}'
-                    '${s.title != null ? ' ${s.title}' : ''}'
-                    '${isAutoPickedSchedule(ref, reg, s) ? ' ・ 自動' : ''}',
-                  ),
-                  trailing: s.priorityFlag != 0
-                      ? const Icon(Icons.priority_high, size: 18)
-                      : null,
-                  onTap: () => onSelect(s, twoPane),
-                ),
+                child: content,
               );
             },
           );
@@ -274,6 +459,7 @@ class _ScheduleList extends ConsumerWidget {
         },
       );
     }, onRetry: () => ref.invalidate(schedulesProvider(reg)));
+    return torne ? TorneBackdrop(child: section) : section;
   }
 }
 

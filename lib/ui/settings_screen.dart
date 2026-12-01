@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/auto_pick_providers.dart';
 import '../app/auto_record_providers.dart';
+import '../app/remote_cast_providers.dart';
 import '../app/debug_log.dart';
 import '../app/external_browser.dart';
 import '../app/log_export.dart';
@@ -23,6 +24,7 @@ import '../app/store_directory.dart';
 import '../core/core.dart';
 import 'auto_record_screen.dart';
 import 'ranking_screen.dart';
+import 'remote_cast_screen.dart';
 import 'dtcp_credential_screen.dart';
 import 'epg_hidden_genres_screen.dart';
 import 'error_messages.dart';
@@ -64,6 +66,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final debugSettings = ref.watch(debugSettingsProvider);
     final autoRecordRules = ref.watch(autoRecordRulesProvider);
     final autoPickSettings = ref.watch(autoPickSettingsProvider);
+    final remoteCastTarget = ref.watch(remoteCastTargetProvider);
     final storeDir = ref.watch(storeDirectoryProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('設定')),
@@ -451,6 +454,35 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
           ),
           const Divider(),
+          // Remote playback (owner request 2026-12-01):
+          // the TV edition receives, so its settings carry
+          // the pairing PIN a phone pairs with. The phone
+          // side's registration tile joins in the same
+          // place (remote_cast_screen.dart).
+          if (isTvVariant(context)) ...[
+            _sectionTitle(context, 'スマホからの再生'),
+            const RemoteCastReceiverSection(),
+            const Divider(),
+          ],
+          if (ref.watch(remoteCastSenderEnabledProvider)) ...[
+            _sectionTitle(context, 'TV リモコン'),
+            ListTile(
+              title: const Text('TV の登録'),
+              subtitle: Text(
+                remoteCastTarget == null
+                    ? 'Fire TV の torne mobile HB へ再生を送ります'
+                    : '登録済み: ${remoteCastTarget.host}',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => const RemoteCastTargetScreen(),
+                ),
+              ),
+            ),
+            const Divider(),
+          ],
           TvFocusAnchor(
             child: Padding(
               padding: EdgeInsets.all(16),

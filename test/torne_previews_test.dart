@@ -1,0 +1,811 @@
+/// Preview renders of the torne-style screens (owner
+/// request 2026-12-01): NOT part of the normal suite. Each
+/// test returns immediately unless the environment variable
+/// TMHB_TORNE_PREVIEWS is set; with it set, the test renders
+/// its screen at phone size with realistic sample data and
+/// writes a PNG to ~/workspace/tmhb-torne-previews/ for the
+/// owner to look at. Run with:
+///
+///   TMHB_TORNE_PREVIEWS=1 flutter test test/torne_previews_test.dart
+library;
+
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter/services.dart' show FontLoader;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tmhb/app/auto_pick_providers.dart';
+import 'package:tmhb/app/providers.dart';
+import 'package:tmhb/app/remote_cast_providers.dart';
+import 'package:tmhb/app/state.dart';
+import 'package:tmhb/core/core.dart';
+import 'package:tmhb/ui/auto_record_policy.dart';
+import 'package:tmhb/ui/epg_screen.dart';
+import 'package:tmhb/ui/home_screen.dart';
+import 'package:tmhb/ui/remote_cast_screen.dart';
+import 'package:tmhb/ui/schedules_screen.dart';
+import 'package:tmhb/ui/titles_screen.dart';
+import 'package:tmhb/ui/torne_style_policy.dart';
+
+final _enabled = Platform.environment.containsKey('TMHB_TORNE_PREVIEWS');
+
+const _reg = RegisteredNasne(
+  host: '192.0.2.1',
+  udn: 'uuid:preview',
+  friendlyName: 'nasne',
+  macAddr: '00:11:22:33:44:55',
+);
+
+/// A two-colour gradient tile, standing in for a thumbnail
+/// frame or a station logo in the previews.
+Future<Uint8List> _tile(Color a, Color b) async {
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder, const Rect.fromLTWH(0, 0, 96, 96));
+  final paint = Paint()
+    ..shader = ui.Gradient.linear(
+      const Offset(0, 0),
+      const Offset(96, 96),
+      [a, b],
+    );
+  canvas.drawRect(const Rect.fromLTWH(0, 0, 96, 96), paint);
+  final image = await recorder.endRecording().toImage(96, 96);
+  final data = await image.toByteData(format: ui.ImageByteFormat.png);
+  return data!.buffer.asUint8List();
+}
+
+Future<void> _savePreview(WidgetTester tester, String name) async {
+  final boundary = find.byKey(const ValueKey('preview-root'));
+  // Rasterising the boundary and writing the file are real
+  // async work: inside the test's fake-async zone they
+  // would never complete, so they run under runAsync.
+  await tester.runAsync(() async {
+    final image = await captureImage(tester.element(boundary.first));
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    final dir = Directory(
+      '${Platform.environment['HOME']}/workspace/tmhb-torne-previews',
+    );
+    await dir.create(recursive: true);
+    await File('${dir.path}/$name').writeAsBytes(data!.buffer.asUint8List());
+  });
+}
+
+/// Generates a placeholder tile image under runAsync (see
+/// _savePreview for why).
+Future<Uint8List> _tileAsync(WidgetTester tester, Color a, Color b) async {
+  final bytes = await tester.runAsync(() => _tile(a, b));
+  return bytes!;
+}
+
+bool _fontsLoaded = false;
+
+/// Loads the real Material Icons font (from the Flutter
+/// SDK cache) and a system Noto Sans CJK, so the previews
+/// show the app's actual glyphs instead of the test font's
+/// placeholder boxes. Preview-only: the files are this
+/// machine's, and a missing file simply leaves the boxes.
+Future<void> _loadPreviewFonts(WidgetTester tester) async {
+  if (_fontsLoaded) return;
+  _fontsLoaded = true;
+  await tester.runAsync(() async {
+    Future<ByteData> bytesOf(String path) async {
+      final bytes = await File(path).readAsBytes();
+      return ByteData.sublistView(bytes);
+    }
+
+    // A preview with placeholder glyphs still shows the
+    // layout; the fonts are a nicety, not a requirement, so
+    // each load is allowed to fail quietly.
+    Future<void> load(FontLoader loader) async {
+      try {
+        await loader.load();
+      } catch (_) {}
+    }
+
+    final home = Platform.environment['HOME'];
+    final fontsDir = '$home/tools/flutter/bin/cache/artifacts/material_fonts';
+    await load(
+      FontLoader('MaterialIcons')
+        ..addFont(bytesOf('$fontsDir/MaterialIcons-Regular.otf')),
+    );
+    // The screens' text runs in the theme's Roboto family,
+    // which the test environment serves with a placeholder
+    // font. Register the real Roboto for Latin and digits,
+    // and Noto Sans CJK as its own family, which the
+    // preview theme names as the text fallback (see
+    // _pumpPreview).
+    await load(
+      FontLoader('Roboto')
+        ..addFont(bytesOf('$fontsDir/Roboto-Regular.ttf'))
+        ..addFont(bytesOf('$fontsDir/Roboto-Bold.ttf')),
+    );
+    await load(
+      FontLoader('PreviewCJK')
+        ..addFont(
+          bytesOf('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'),
+        )
+        ..addFont(
+          bytesOf('/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc'),
+        ),
+    );
+  });
+}
+
+/// Pumps [screen] at phone size inside the provider scope
+/// [wrap] builds around it (each preview passes a closure
+/// so its overrides stay a plain list literal at the call
+/// site).
+Future<void> _pumpPreview(
+  WidgetTester tester,
+  Widget screen,
+  ProviderScope Function(Widget child) wrap,
+) async {
+  // Logical 390x844 at device pixel ratio 2, so the PNG
+  // comes out at 780x1688.
+  tester.view.physicalSize = const Size(780, 1688);
+  tester.view.devicePixelRatio = 2.0;
+  addTearDown(tester.view.reset);
+  await _loadPreviewFonts(tester);
+  final baseTheme = buildTorneTheme();
+  // The torne theme with the preview's CJK font named as
+  // the text fallback, so Japanese renders in the capture
+  // (the app itself relies on the device's fonts).
+  final theme = baseTheme.copyWith(
+    textTheme: baseTheme.textTheme.apply(
+      fontFamilyFallback: const ['PreviewCJK'],
+    ),
+  );
+  await tester.pumpWidget(
+    wrap(
+      MaterialApp(
+        theme: theme,
+        home: RepaintBoundary(
+          key: const ValueKey('preview-root'),
+          child: screen,
+        ),
+      ),
+    ),
+  );
+  // Bounded pumps rather than pumpAndSettle: a preview only
+  // needs its providers resolved and a few frames drawn,
+  // and a settle wait can stall on the real-async image
+  // decodes the sample thumbnails trigger.
+  for (var i = 0; i < 5; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+  // The sample thumbnails and logos decode in real async;
+  // give them real time, then draw once more so the capture
+  // includes them.
+  await tester.runAsync(
+    () => Future<void>.delayed(const Duration(milliseconds: 400)),
+  );
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 100));
+}
+
+class _StaticTitlesNotifier extends TitlesNotifier {
+  _StaticTitlesNotifier(super.reg, this.titles);
+
+  final List<RecordedTitle> titles;
+
+  @override
+  Stream<TitleListProgress> build() =>
+      Stream.value(TitleListProgress(titles, complete: true));
+}
+
+class _FixedMarks extends AutoPickMarksNotifier {
+  _FixedMarks(this.marks);
+
+  final Map<String, Set<String>> marks;
+
+  @override
+  Map<String, Set<String>> build() => marks;
+}
+
+/// A registered TV for the remote playback previews: the
+/// sender surfaces key on its presence.
+class _FixedCastTarget extends RemoteCastTargetNotifier {
+  @override
+  RemoteCastTarget? build() =>
+      const RemoteCastTarget(host: '192.168.11.20', token: 'preview-token');
+}
+
+/// A fixed pairing state for the TV-side preview, PIN
+/// generation included (the section asks for it on open).
+class _FixedPairing extends RemoteCastPairingNotifier {
+  @override
+  RemoteCastPairingState build() =>
+      const RemoteCastPairingState(pin: '123456', paired: false);
+
+  @override
+  Future<String> ensurePin() async => '123456';
+}
+
+/// A fixed resident-mode state for the TV-side preview:
+/// the choice on, so the section shows its resident form
+/// (the toggle on, the note in its resident wording).
+class _FixedResident extends RemoteCastResidentNotifier {
+  @override
+  bool build() => true;
+}
+
+void main() {
+  testWidgets('preview: torne home launcher', (tester) async {
+    if (!_enabled) return;
+    await _pumpPreview(
+      tester,
+      const HomeScreen(),
+      (child) => ProviderScope(
+        overrides: [
+          torneStyleProvider.overrideWithValue(true),
+          registrationStoreProvider.overrideWithValue(
+            InMemoryRegistrationStore(const [_reg]),
+          ),
+          deviceInfoProvider.overrideWith(
+            (ref, reg) async =>
+                const DeviceInfo(name: 'nasne2', softwareVersion: '2.60'),
+          ),
+          hddDetailsProvider.overrideWith(
+            (ref, reg) async => const [
+              HddDetail(
+                HddEntry(
+                  id: 0,
+                  internal: true,
+                  mounted: true,
+                  registered: true,
+                ),
+                HddInfo(
+                  id: 0,
+                  internal: true,
+                  format: 'xfs',
+                  name: '',
+                  usedBytes: 245,
+                  freeBytes: 5,
+                  totalBytes: 250,
+                ),
+              ),
+            ],
+          ),
+        ],
+        child: child,
+      ),
+    );
+    await _savePreview(tester, '01_home_launcher.png');
+  });
+
+  testWidgets('preview: torne titles list', (tester) async {
+    if (!_enabled) return;
+    final thumbA = await _tileAsync(tester, const Color(0xFF42A5F5), const Color(0xFF7E57C2));
+    final thumbB = await _tileAsync(tester, const Color(0xFFEF5350), const Color(0xFFFFA726));
+    final thumbC = await _tileAsync(tester, const Color(0xFF66BB6A), const Color(0xFF26A69A));
+    final logo = await _tileAsync(tester, const Color(0xFFECEFF1), const Color(0xFF90A4AE));
+    RecordedTitle title({
+      required String id,
+      required String name,
+      required String when,
+      required int minutes,
+      required int serviceId,
+      required String channelName,
+      bool protect = false,
+      bool isNew = false,
+      int? copies,
+      bool recording = false,
+    }) {
+      return RecordedTitle(
+        id: id,
+        title: name,
+        scheduledStart: DateTime.parse(when),
+        scheduledDurationSeconds: minutes * 60,
+        channel: ScheduleChannel(
+          broadcastingType: 2,
+          channelType: 0,
+          serviceId: serviceId,
+        ),
+        channelName: channelName,
+        protectFlag: protect,
+        newFlag: isNew,
+        copyCountRemaining: copies,
+        recordingFlag: recording,
+      );
+    }
+
+    final titles = [
+      title(
+        id: '1',
+        name: '連続テレビ小説「あんぱん」 第42回',
+        when: '2026-12-01T08:00:00+09:00',
+        minutes: 15,
+        serviceId: 1,
+        channelName: 'NHK総合・札幌',
+        isNew: true,
+      ),
+      title(
+        id: '2',
+        name: '[映]ステキな金縛り',
+        when: '2026-11-29T21:00:00+09:00',
+        minutes: 142,
+        serviceId: 3,
+        channelName: 'HBC北海道放送',
+        protect: true,
+        copies: 10,
+      ),
+      title(
+        id: '3',
+        name: 'サッカー国際親善試合 日本×ブラジル',
+        when: '2026-12-01T19:00:00+09:00',
+        minutes: 130,
+        serviceId: 5,
+        channelName: 'テレビ朝日',
+        recording: true,
+      ),
+      title(
+        id: '4',
+        name: 'ニュースウォッチ9',
+        when: '2026-11-30T21:00:00+09:00',
+        minutes: 60,
+        serviceId: 1,
+        channelName: 'NHK総合・札幌',
+      ),
+      title(
+        id: '5',
+        name: 'ドラマ「静かな午後」 第3話',
+        when: '2026-11-30T22:00:00+09:00',
+        minutes: 54,
+        serviceId: 3,
+        channelName: 'HBC北海道放送',
+        isNew: true,
+      ),
+    ];
+    final thumbs = {'1': thumbA, '2': thumbB, '4': thumbC, '5': thumbA};
+    await _pumpPreview(
+      tester,
+      const TitlesScreen(),
+      (child) => ProviderScope(
+        overrides: [
+          torneStyleProvider.overrideWithValue(true),
+          registrationStoreProvider.overrideWithValue(
+            InMemoryRegistrationStore(const [_reg]),
+          ),
+          titlesProvider.overrideWith2(
+            (reg) => _StaticTitlesNotifier(reg, titles),
+          ),
+          titleCountsProvider.overrideWith(
+            (ref, reg) async => TitleCounts(titles.length, 3000),
+          ),
+          channelsProvider.overrideWith(
+            (ref, reg) async => const [
+              Channel(
+                broadcastingType: 2,
+                networkId: 1,
+                transportStreamId: 1,
+                serviceId: 1,
+                serviceType: 1,
+                channelNumber: 11,
+                serviceName: 'NHK総合・札幌',
+              ),
+              Channel(
+                broadcastingType: 2,
+                networkId: 1,
+                transportStreamId: 1,
+                serviceId: 3,
+                serviceType: 1,
+                channelNumber: 61,
+                serviceName: 'HBC北海道放送',
+              ),
+              Channel(
+                broadcastingType: 2,
+                networkId: 1,
+                transportStreamId: 1,
+                serviceId: 5,
+                serviceType: 1,
+                channelNumber: 51,
+                serviceName: 'テレビ朝日',
+              ),
+            ],
+          ),
+          channelLogosProvider.overrideWith(
+            (ref, reg) async => {1: logo, 3: logo, 5: logo},
+          ),
+          titleThumbnailProvider.overrideWith(
+            (ref, key) async => thumbs[key.titleId],
+          ),
+          credentialSummaryProvider.overrideWith((ref) async => null),
+        ],
+        child: child,
+      ),
+    );
+    await _savePreview(tester, '02_titles_cards.png');
+  });
+
+  testWidgets('preview: torne schedules list', (tester) async {
+    if (!_enabled) return;
+    final logo = await _tileAsync(tester, const Color(0xFFECEFF1), const Color(0xFF90A4AE));
+    RecordSchedule schedule({
+      required String id,
+      required String start,
+      required int minutes,
+      required int serviceId,
+      required int quality,
+      String? name,
+    }) {
+      return RecordSchedule(
+        id: id,
+        start: DateTime.parse(start),
+        durationSeconds: minutes * 60,
+        conditionId: '1',
+        channel: ScheduleChannel(
+          broadcastingType: 2,
+          channelType: 0,
+          serviceId: serviceId,
+        ),
+        desiredQualityMode: quality,
+        desiredMatchingId: '0x0,0x0,0x0,0x0',
+        reservationCreatorId: '2000',
+        priorityFlag: 0,
+        recordDestinationId: 'HDD',
+        title: name,
+      );
+    }
+
+    final auto = schedule(
+      id: 's4',
+      start: '2026-12-03T23:15:00+09:00',
+      minutes: 30,
+      serviceId: 7,
+      quality: 230,
+      name: '水曜どうでしょう プレミア',
+    );
+    final schedules = [
+      schedule(
+        id: 's1',
+        start: '2026-12-02T13:00:00+09:00',
+        minutes: 30,
+        serviceId: 5,
+        quality: 100,
+        name: '徹子の部屋',
+      ),
+      schedule(
+        id: 's2',
+        start: '2026-12-02T21:00:00+09:00',
+        minutes: 60,
+        serviceId: 1,
+        quality: 100,
+        name: 'ニュースウォッチ9',
+      ),
+      schedule(
+        id: 's3',
+        start: '2026-12-02T22:00:00+09:00',
+        minutes: 54,
+        serviceId: 3,
+        quality: 230,
+        name: 'ドラマ「静かな午後」 第4話',
+      ),
+      auto,
+    ];
+    final markKey = autoRecordProgrammeKey(
+      broadcastingType: 2,
+      serviceId: 7,
+      start: auto.start,
+    );
+    await _pumpPreview(
+      tester,
+      const SchedulesScreen(),
+      (child) => ProviderScope(
+        overrides: [
+          torneStyleProvider.overrideWithValue(true),
+          registrationStoreProvider.overrideWithValue(
+            InMemoryRegistrationStore(const [_reg]),
+          ),
+          schedulesProvider.overrideWith((ref, reg) async => schedules),
+          channelsProvider.overrideWith(
+            (ref, reg) async => const [
+              Channel(
+                broadcastingType: 2,
+                networkId: 1,
+                transportStreamId: 1,
+                serviceId: 1,
+                serviceType: 1,
+                channelNumber: 11,
+                serviceName: 'NHK総合・札幌',
+              ),
+              Channel(
+                broadcastingType: 2,
+                networkId: 1,
+                transportStreamId: 1,
+                serviceId: 3,
+                serviceType: 1,
+                channelNumber: 61,
+                serviceName: 'HBC北海道放送',
+              ),
+              Channel(
+                broadcastingType: 2,
+                networkId: 1,
+                transportStreamId: 1,
+                serviceId: 5,
+                serviceType: 1,
+                channelNumber: 51,
+                serviceName: 'テレビ朝日',
+              ),
+              Channel(
+                broadcastingType: 2,
+                networkId: 1,
+                transportStreamId: 1,
+                serviceId: 7,
+                serviceType: 1,
+                channelNumber: 71,
+                serviceName: 'HTB北海道テレビ',
+              ),
+            ],
+          ),
+          channelLogosProvider.overrideWith(
+            (ref, reg) async => {1: logo, 3: logo, 5: logo, 7: logo},
+          ),
+          autoPickMarksProvider.overrideWith(
+            () => _FixedMarks({
+              _reg.host: {markKey},
+            }),
+          ),
+        ],
+        child: child,
+      ),
+    );
+    await _savePreview(tester, '03_schedules_cards.png');
+  });
+
+  testWidgets('preview: torne programme guide', (tester) async {
+    if (!_enabled) return;
+    final logo = await _tileAsync(
+      tester,
+      const Color(0xFFECEFF1),
+      const Color(0xFF90A4AE),
+    );
+    // The sample evening is laid out around the current
+    // hour, so whenever the preview is generated the guide
+    // opens on the evening band with a programme on air —
+    // the same initial position (an hour before now) the
+    // app itself chooses.
+    final now = DateTime.now().toUtc();
+    final t0 = DateTime.utc(now.year, now.month, now.day, now.hour);
+    EpgEvent event(int id, int offsetMin, int minutes, String title, int genre) {
+      return EpgEvent(
+        eventId: id,
+        start: t0.add(Duration(minutes: offsetMin)),
+        duration: Duration(minutes: minutes),
+        title: title,
+        genreLevel1: genre,
+      );
+    }
+
+    Channel channel(int serviceId, int number, String name) {
+      return Channel(
+        broadcastingType: 2,
+        networkId: 1,
+        // A distinct transport stream per broadcaster:
+        // services sharing one TS read as subchannels of
+        // the lowest service and are hidden by default.
+        transportStreamId: serviceId * 10,
+        serviceId: serviceId,
+        serviceType: 1,
+        channelNumber: number,
+        serviceName: name,
+      );
+    }
+
+    final guide = EpgGuide(
+      broadcastingType: 2,
+      services: [
+        EpgServiceGuide(
+          channel: channel(1, 11, 'NHK総合・札幌'),
+          events: [
+            event(1, -120, 60, 'NHKニュース', 0),
+            event(2, -60, 60, 'ドキュメンタリー「北の大地」', 8),
+            event(3, 0, 30, 'ニュース・気象情報', 0),
+            event(4, 30, 45, '笑いの王国', 5),
+            event(5, 75, 60, 'ドラマ「静かな午後」第5話', 3),
+            event(6, 135, 90, '[映]星空の約束', 6),
+            event(7, 225, 60, '音楽の時間', 4),
+          ],
+        ),
+        EpgServiceGuide(
+          channel: channel(3, 61, 'HBC北海道放送'),
+          events: [
+            event(11, -120, 120, 'サッカー国際親善試合 日本×ブラジル', 1),
+            event(12, 0, 54, 'ドラマ「あんぱん」', 3),
+            event(13, 54, 60, '情報ライブ みんなのテレビ', 2),
+            event(14, 114, 60, 'アニメ「銀河鉄道の夜」', 7),
+            event(15, 174, 60, '歌のステージ', 4),
+            event(16, 234, 51, '深夜バラエティ', 5),
+          ],
+        ),
+        EpgServiceGuide(
+          channel: channel(5, 51, 'テレビ朝日'),
+          events: [
+            event(21, -120, 60, 'ワイドショー', 2),
+            event(22, -60, 120, '[映]夏の終わりに', 6),
+            event(23, 60, 30, '報道ステーション', 0),
+            event(24, 90, 60, 'アニメ「ドラえもん」', 7),
+            event(25, 150, 60, '夜の笑点', 5),
+            event(26, 210, 75, 'ドラマ「真夜中の探偵」', 3),
+          ],
+        ),
+      ],
+    );
+    // One reservation, on the テレビ朝日 anime: its tile
+    // takes the red reserved frame over the pink pastel.
+    final reserved = RecordSchedule(
+      id: 'epg-preview-reserved',
+      start: t0.add(const Duration(minutes: 90)),
+      durationSeconds: 3600,
+      conditionId: '1',
+      channel: const ScheduleChannel(
+        broadcastingType: 2,
+        channelType: 0,
+        serviceId: 5,
+      ),
+      desiredQualityMode: 100,
+      desiredMatchingId: '0x0,0x0,0x0,0x0',
+      reservationCreatorId: '2000',
+      priorityFlag: 0,
+      recordDestinationId: 'HDD',
+      title: 'アニメ「ドラえもん」',
+    );
+    await _pumpPreview(
+      tester,
+      const EpgScreen(),
+      (child) => ProviderScope(
+        overrides: [
+          torneStyleProvider.overrideWithValue(true),
+          registrationStoreProvider.overrideWithValue(
+            InMemoryRegistrationStore(const [_reg]),
+          ),
+          epgGuideProvider.overrideWith((ref, reg) async => guide),
+          schedulesProvider.overrideWith((ref, reg) async => [reserved]),
+          channelLogosProvider.overrideWith(
+            (ref, reg) async => {1: logo, 3: logo, 5: logo},
+          ),
+        ],
+        child: child,
+      ),
+    );
+    await _savePreview(tester, '04_epg_torne.png');
+  });
+
+  testWidgets('preview: remote cast on the title detail', (tester) async {
+    if (!_enabled) return;
+    final thumb = await _tileAsync(
+      tester,
+      const Color(0xFFEF5350),
+      const Color(0xFFFFA726),
+    );
+    final title = RecordedTitle(
+      id: '2',
+      title: '[映]ステキな金縛り',
+      scheduledStart: DateTime.parse('2026-11-29T21:00:00+09:00'),
+      scheduledDurationSeconds: 142 * 60,
+      channel: const ScheduleChannel(
+        broadcastingType: 2,
+        channelType: 0,
+        serviceId: 3,
+      ),
+      channelName: 'HBC北海道放送',
+      genre: '映画',
+      description: '三谷幸喜監督のコメディ映画。',
+      protectFlag: true,
+      copyCountRemaining: 10,
+      res: const [
+        TitleRes(
+          url: 'http://unit/dr',
+          protocolInfo: 'http-get',
+          quality: 'dr',
+        ),
+        TitleRes(
+          url: 'http://unit/mobile',
+          protocolInfo: 'http-get',
+          quality: 'mobile',
+        ),
+      ],
+    );
+    await _pumpPreview(
+      tester,
+      Scaffold(body: TitleDetailView(reg: _reg, title: title)),
+      (child) => ProviderScope(
+        overrides: [
+          torneStyleProvider.overrideWithValue(true),
+          registrationStoreProvider.overrideWithValue(
+            InMemoryRegistrationStore(const [_reg]),
+          ),
+          remoteCastSenderEnabledProvider.overrideWithValue(true),
+          remoteCastTargetProvider.overrideWith(() => _FixedCastTarget()),
+          titleThumbnailProvider.overrideWith((ref, key) async => thumb),
+          channelsProvider.overrideWith((ref, reg) async => <Channel>[]),
+          credentialSummaryProvider.overrideWith(
+            (ref) async => const CredentialSummary(
+              deviceIdHex: '0123456789',
+              certificateSha1Hex: 'AB',
+            ),
+          ),
+        ],
+        child: child,
+      ),
+    );
+    await _savePreview(tester, '05_remote_phone_detail.png');
+  });
+
+  testWidgets('preview: remote cast TV registration', (tester) async {
+    if (!_enabled) return;
+    await _pumpPreview(
+      tester,
+      const RemoteCastTargetScreen(),
+      (child) => ProviderScope(
+        overrides: [torneStyleProvider.overrideWithValue(true)],
+        child: child,
+      ),
+    );
+    await _savePreview(tester, '06_remote_phone_pairing.png');
+  });
+
+  testWidgets('preview: remote cast PIN on the TV settings', (tester) async {
+    if (!_enabled) return;
+    await _pumpPreview(
+      tester,
+      Scaffold(
+        appBar: AppBar(title: const Text('設定')),
+        body: ListView(
+          children: const [
+            Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Text(
+                'スマホからの再生',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+              ),
+            ),
+            RemoteCastReceiverSection(),
+          ],
+        ),
+      ),
+      (child) => ProviderScope(
+        overrides: [
+          torneStyleProvider.overrideWithValue(true),
+          remoteCastPairingProvider.overrideWith(() => _FixedPairing()),
+        ],
+        child: child,
+      ),
+    );
+    await _savePreview(tester, '07_remote_tv_pin.png');
+  });
+
+  testWidgets('preview: remote cast resident mode on the TV settings', (
+    tester,
+  ) async {
+    if (!_enabled) return;
+    await _pumpPreview(
+      tester,
+      Scaffold(
+        appBar: AppBar(title: const Text('設定')),
+        body: ListView(
+          children: const [
+            Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Text(
+                'スマホからの再生',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+              ),
+            ),
+            RemoteCastReceiverSection(),
+          ],
+        ),
+      ),
+      (child) => ProviderScope(
+        overrides: [
+          torneStyleProvider.overrideWithValue(true),
+          remoteCastPairingProvider.overrideWith(() => _FixedPairing()),
+          remoteCastResidentProvider.overrideWith(() => _FixedResident()),
+        ],
+        child: child,
+      ),
+    );
+    await _savePreview(tester, '08_remote_tv_resident.png');
+  });
+}

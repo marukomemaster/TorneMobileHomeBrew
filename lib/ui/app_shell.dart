@@ -10,9 +10,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/auto_record_providers.dart';
 import '../app/state.dart';
+import '../app/variant.dart';
 import 'epg_screen.dart';
 import 'home_screen.dart';
 import 'live_screen.dart';
+import 'remote_cast_receiver_host.dart';
 import 'schedules_screen.dart';
 import 'settings_screen.dart';
 import 'titles_screen.dart';
@@ -72,7 +74,7 @@ class AppShell extends ConsumerWidget {
     ];
     void select(int index) => ref.read(tabIndexProvider.notifier).select(index);
 
-    return LayoutBuilder(
+    final shell = LayoutBuilder(
       builder: (context, constraints) {
         final body = IndexedStack(index: tab, children: screens);
         if (constraints.maxWidth >= railBreakpoint) {
@@ -122,5 +124,13 @@ class AppShell extends ConsumerWidget {
         );
       },
     );
+    // The TV edition's cast receiver listens around the
+    // shell for the app's whole lifetime (owner request
+    // 2026-12-01; see remote_cast_receiver_host.dart).
+    // Every other edition keeps the bare shell.
+    if (ref.watch(appVariantProvider).isTv) {
+      return RemoteCastReceiverHost(child: shell);
+    }
+    return shell;
   }
 }

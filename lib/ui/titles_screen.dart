@@ -83,18 +83,31 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/bs_epg_providers.dart';
+import '../app/cs_epg_providers.dart';
 import '../app/providers.dart';
+import '../app/remote_cast_providers.dart';
 import '../app/state.dart';
 import '../app/variant.dart';
 import '../core/core.dart';
 import 'error_messages.dart';
 import 'format.dart';
 import 'playback_launcher.dart';
+import 'remote_cast_screen.dart';
 import 'player_screen.dart';
 import 'title_list_filter.dart';
 import 'schedules_screen.dart' show twoPaneBreakpoint;
+import 'torne_style_policy.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
+
+/// What a torne-style title row shows of its channel (owner
+/// request 2026-12-01, stage 1): the channel number the unit
+/// reports and the station logo bytes, each only when the
+/// loaded channel lists provide them. The classic row does
+/// not resolve either — the DIDL channel name in the
+/// subtitle is all it has ever shown.
+typedef TitleChannelDisplay = ({int? channelNumber, List<int>? logoBytes});
 
 /// The resume start a title offers (plan 86): the position the
 /// nasne recorded, as a duration, or null when there is nothing
@@ -307,6 +320,14 @@ Future<void> reportResumePosition({
 /// pick alike. [onStarting] runs at the moment the start
 /// itself begins, after the question: the detail view
 /// marks its button busy there (plan 35).
+///
+/// [askResume] is false when no one is at this screen to
+/// answer the resume question — a remote cast start from
+/// the phone (ui/remote_cast_receiver_host.dart): the
+/// title then opens at its recorded position with the
+/// usual rewind, the same choice an in-player switch
+/// makes, instead of leaving a question standing on a
+/// screen nobody is watching.
 Future<void> playRecordedTitle({
   required BuildContext context,
   required WidgetRef ref,
@@ -314,6 +335,7 @@ Future<void> playRecordedTitle({
   required RecordedTitle title,
   required bool useMobile,
   VoidCallback? onStarting,
+  bool askResume = true,
 }) async {
   final engine = ref.read(deviceServicesProvider(reg)).playback;
   if (!engine.isSupported) {
@@ -332,12 +354,16 @@ Future<void> playRecordedTitle({
   // before it, not after.
   var initialStart = resumeStartOf(title);
   if (initialStart != null) {
-    final resume = await showResumeChoiceDialog(context, initialStart);
-    if (!context.mounted) return;
-    if (resume == null) return;
-    // Continuing opens a little before the recorded position:
-    // the context rewind of resumeRewind (plan 98 / 102).
-    initialStart = resume ? resumePlaybackStartOf(title) : null;
+    if (!askResume) {
+      // Continuing opens a little before the recorded position:
+      // the context rewind of resumeRewind (plan 98 / 102).
+      initialStart = resumePlaybackStartOf(title);
+    } else {
+      final resume = await showResumeChoiceDialog(context, initialStart);
+      if (!context.mounted) return;
+      if (resume == null) return;
+      initialStart = resume ? resumePlaybackStartOf(title) : null;
+    }
   }
   onStarting?.call();
   await startPlaybackAndShowPlayer(
@@ -669,7 +695,18 @@ class _TitleListState extends ConsumerState<_TitleList> {
     final filteredCount = filter.isActive
         ? applyTitleListView(allTitles, filter: filter, sort: _sort).length
         : null;
-    return Column(
+    // The torne-style rows (torne_style_policy.dart) resolve
+    // each title's channel number and station logo from the
+    // loaded channel lists, the reservation list's way: the
+    // terrestrial list always, the BS / CS lists only when a
+    // title actually refers to them. Logos exist for
+    // terrestrial and BS; CS has none (unmeasured), so a CS
+    // title's row shows its number without a logo.
+    final torne = ref.watch(torneStyleProvider);
+    final channelDisplay = torne
+        ? _resolveChannelDisplay(reg, allTitles)
+        : const <String, TitleChannelDisplay>{};
+    final column = Column(
       children: [
         if (counts != null)
           Padding(
@@ -790,10 +827,68 @@ class _TitleListState extends ConsumerState<_TitleList> {
                   list: snapshot.titles,
                   stillLoading: stillLoading,
                   filter: filter,
+                  torne: torne,
+                  channelDisplay: channelDisplay,
                 ),
         ),
       ],
     );
+    return torne ? TorneBackdrop(child: column) : column;
+  }
+
+  /// Resolves the torne rows' per-title channel display
+  /// (number + logo) from the channel lists and logo maps.
+  /// A title whose channel is not in the loaded lists gets
+  /// an empty display — the row then keeps just its texts,
+  /// like the classic row.
+  Map<String, TitleChannelDisplay> _resolveChannelDisplay(
+    RegisteredNasne reg,
+    List<RecordedTitle> titles,
+  ) {
+    final terrestrial =
+        ref.watch(channelsProvider(reg)).value ?? const <Channel>[];
+    final needsBs = titles.any(
+      (t) => t.channel?.broadcastingType == bsBroadcastingType,
+    );
+    final bs = needsBs
+        ? (ref.watch(bsChannelsProvider(reg)).value ?? const <Channel>[])
+        : const <Channel>[];
+    final needsCs = titles.any(
+      (t) => t.channel?.broadcastingType == csBroadcastingType,
+    );
+    final cs = needsCs
+        ? (ref.watch(csChannelsProvider(reg)).value ?? const <Channel>[])
+        : const <Channel>[];
+    final terrestrialLogos =
+        ref.watch(channelLogosProvider(reg)).value ?? const <int, List<int>>{};
+    final bsLogos = needsBs
+        ? (ref.watch(bsChannelLogosProvider(reg)).value ??
+              const <int, List<int>>{})
+        : const <int, List<int>>{};
+    final channels = [...terrestrial, ...bs, ...cs];
+    final out = <String, TitleChannelDisplay>{};
+    for (final t in titles) {
+      final sc = t.channel;
+      if (sc == null) continue;
+      Channel? match;
+      for (final c in channels) {
+        if (c.broadcastingType == sc.broadcastingType &&
+            c.serviceId == sc.serviceId) {
+          match = c;
+          break;
+        }
+      }
+      final logos = switch (sc.broadcastingType) {
+        bsBroadcastingType => bsLogos,
+        csBroadcastingType => const <int, List<int>>{},
+        _ => terrestrialLogos,
+      };
+      out[t.id] = (
+        channelNumber: match?.channelNumber,
+        logoBytes: logos[sc.serviceId],
+      );
+    }
+    return out;
   }
 
   /// The list itself, over one stage of the progressive load
@@ -806,6 +901,8 @@ class _TitleListState extends ConsumerState<_TitleList> {
     required List<RecordedTitle> list,
     required bool stillLoading,
     required TitleListFilter filter,
+    bool torne = false,
+    Map<String, TitleChannelDisplay> channelDisplay = const {},
   }) {
     if (list.isEmpty) {
       if (stillLoading) {
@@ -854,6 +951,8 @@ class _TitleListState extends ConsumerState<_TitleList> {
               twoPane: twoPane,
               onSelect: widget.onSelect,
               onPlay: widget.onPlay,
+              torne: torne,
+              channelDisplay: channelDisplay[t.id],
             );
           },
         );
@@ -907,6 +1006,8 @@ class _TitleRow extends ConsumerStatefulWidget {
     required this.twoPane,
     required this.onSelect,
     required this.onPlay,
+    this.torne = false,
+    this.channelDisplay,
   });
 
   final RegisteredNasne reg;
@@ -915,6 +1016,19 @@ class _TitleRow extends ConsumerStatefulWidget {
   final bool twoPane;
   final void Function(RecordedTitle title, bool twoPane) onSelect;
   final void Function(RecordedTitle title) onPlay;
+
+  /// The torne-style card shape (owner request 2026-12-01,
+  /// stage 1): the same tile, on a white rounded card over
+  /// the pale backdrop, with a round thumbnail. Every
+  /// interaction — tap, double-click, the pointer menu, the
+  /// remote's menu key — is the classic row's, untouched.
+  final bool torne;
+
+  /// The channel number / logo the torne row prefixes its
+  /// title with; null (or empty fields) off the reskin or
+  /// when the channel lists do not resolve the title's
+  /// channel.
+  final TitleChannelDisplay? channelDisplay;
 
   @override
   ConsumerState<_TitleRow> createState() => _TitleRowState();
@@ -1088,9 +1202,100 @@ class _TitleRowState extends ConsumerState<_TitleRow> {
     return KeyEventResult.ignored;
   }
 
+  /// The torne row's title: the station logo and the
+  /// channel number ahead of the title text, each only when
+  /// the channel lists provided it. The classic row's title
+  /// is the text alone.
+  Widget _titleText(BuildContext context) {
+    final t = widget.title;
+    final text = Text(t.title, maxLines: 2, overflow: TextOverflow.ellipsis);
+    final display = widget.channelDisplay;
+    if (!widget.torne ||
+        display == null ||
+        (display.channelNumber == null && display.logoBytes == null)) {
+      return text;
+    }
+    return Row(
+      children: [
+        if (display.logoBytes != null) ...[
+          Image.memory(
+            Uint8List.fromList(display.logoBytes!),
+            height: 18,
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.high,
+            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+          ),
+          const SizedBox(width: 5),
+        ],
+        if (display.channelNumber != null) ...[
+          Text(
+            '${display.channelNumber}',
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(width: 6),
+        ],
+        Expanded(child: text),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = widget.title;
+    final tile = ListTile(
+      selected: widget.selected,
+      // The official app's compact shape (owner request
+      // 2026-11-28): a dense row, the title held to two
+      // lines, the when-and-where to one — a long title
+      // no longer stretches its row over its neighbours.
+      dense: true,
+      visualDensity: VisualDensity.compact,
+      leading: _TitleLeading(reg: widget.reg, title: t, torne: widget.torne),
+      title: _titleText(context),
+      subtitle: Text(
+        '${t.scheduledStart != null ? formatDateTimeJst(t.scheduledStart!) : ''}'
+        '${t.scheduledDurationSeconds != null ? ' (${formatDurationSeconds(t.scheduledDurationSeconds!)})' : ''}'
+        '${t.channelName != null ? ' ${t.channelName}' : ''}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (t.protectFlag) const Icon(Icons.lock, size: 16),
+          if (t.newFlag)
+            const Padding(
+              padding: EdgeInsets.only(left: 4),
+              child: Icon(Icons.fiber_new, size: 18),
+            ),
+          if (t.copyCountRemaining != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Text('残り ${t.copyCountRemaining} 回'),
+            ),
+        ],
+      ),
+      onTap: _handleTap,
+    );
+    // The torne shape: the tile rides on a white rounded
+    // card floating over the pale backdrop. The card is
+    // presentation only — the focus wrapper and the pointer
+    // listener enclose it exactly as they enclosed the bare
+    // tile, so the menu and the tap behave as before.
+    final Widget content = widget.torne
+        ? Card(
+            margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+            color: Colors.white,
+            elevation: 1,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: const BorderSide(color: TornePalette.cardBorder),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: tile,
+          )
+        : tile;
     return Focus(
       skipTraversal: true,
       onKeyEvent: _onRowKeyEvent,
@@ -1100,41 +1305,7 @@ class _TitleRowState extends ConsumerState<_TitleRow> {
         onPointerMove: _onRowPointerMove,
         onPointerUp: _onRowPointerEnd,
         onPointerCancel: _onRowPointerEnd,
-        child: ListTile(
-          selected: widget.selected,
-          // The official app's compact shape (owner request
-          // 2026-11-28): a dense row, the title held to two
-          // lines, the when-and-where to one — a long title
-          // no longer stretches its row over its neighbours.
-          dense: true,
-          visualDensity: VisualDensity.compact,
-          leading: _TitleLeading(reg: widget.reg, title: t),
-          title: Text(t.title, maxLines: 2, overflow: TextOverflow.ellipsis),
-          subtitle: Text(
-            '${t.scheduledStart != null ? formatDateTimeJst(t.scheduledStart!) : ''}'
-            '${t.scheduledDurationSeconds != null ? ' (${formatDurationSeconds(t.scheduledDurationSeconds!)})' : ''}'
-            '${t.channelName != null ? ' ${t.channelName}' : ''}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (t.protectFlag) const Icon(Icons.lock, size: 16),
-              if (t.newFlag)
-                const Padding(
-                  padding: EdgeInsets.only(left: 4),
-                  child: Icon(Icons.fiber_new, size: 18),
-                ),
-              if (t.copyCountRemaining != null)
-                Padding(
-                  padding: const EdgeInsets.only(left: 6),
-                  child: Text('残り ${t.copyCountRemaining} 回'),
-                ),
-            ],
-          ),
-          onTap: _handleTap,
-        ),
+        child: content,
       ),
     );
   }
@@ -1145,10 +1316,20 @@ class _TitleRowState extends ConsumerState<_TitleRow> {
 /// recorded keeps the red recording icon — its state matters
 /// more than a picture, and its thumbnail may not exist yet.
 class _TitleLeading extends ConsumerWidget {
-  const _TitleLeading({required this.reg, required this.title});
+  const _TitleLeading({
+    required this.reg,
+    required this.title,
+    this.torne = false,
+  });
 
   final RegisteredNasne reg;
   final RecordedTitle title;
+
+  /// The torne row's round thumbnail (owner request
+  /// 2026-12-01, stage 1): the same frame, clipped to a
+  /// circle; without a frame, the fallback icon sits in a
+  /// pale disc instead of floating bare.
+  final bool torne;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1160,6 +1341,29 @@ class _TitleLeading extends ConsumerWidget {
     final bytes = ref
         .watch(titleThumbnailProvider((reg: reg, titleId: title.id)))
         .value;
+    if (torne) {
+      if (bytes == null) {
+        return Container(
+          width: 48,
+          height: 48,
+          decoration: const BoxDecoration(
+            shape: BoxShape.circle,
+            color: Color(0xFFECEFF1),
+          ),
+          child: Center(child: fallback),
+        );
+      }
+      return ClipOval(
+        child: Image.memory(
+          bytes,
+          width: 48,
+          height: 48,
+          fit: BoxFit.cover,
+          filterQuality: FilterQuality.high,
+          errorBuilder: (_, _, _) => fallback,
+        ),
+      );
+    }
     if (bytes == null) return fallback;
     return ClipRRect(
       borderRadius: BorderRadius.circular(4),
@@ -1439,38 +1643,22 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
           child: Text(t.title, style: Theme.of(context).textTheme.titleLarge),
         ),
         const SizedBox(height: 12),
-        // The action block — quality choice, play, delete —
-        // sits directly under the heading (owner request
-        // 2026-11-29): it used to close the page, below
-        // every field and description, so on the TV the
-        // remote had to be walked the whole page before
-        // anything could be played. The order inside the
-        // block is the order of use: choose the quality,
-        // play, and — the owner's word — delete may ride
-        // along at the top too; its confirmation still
-        // asks first, as it always has. The block is the
-        // shared layout's, not the TV variant's alone:
-        // this view is one widget for every variant, and
-        // the primary action belongs near the heading on
-        // touch screens too, so the move is made for all
-        // of them rather than forking the layout by
-        // variant.
-        if (mobileRes != null) ...[
-          Text('再生画質', style: Theme.of(context).textTheme.titleSmall),
-          const SizedBox(height: 8),
-          SegmentedButton<bool>(
-            segments: [
-              ButtonSegment(value: false, label: Text(originalLabel)),
-              const ButtonSegment(value: true, label: Text('モバイル')),
-            ],
-            selected: {useMobile},
-            onSelectionChanged: (selection) {
-              setState(() => _useMobileChoice = selection.first);
-              ref.read(playbackQualityProvider.notifier).set(selection.first);
-            },
-          ),
-          const SizedBox(height: 16),
-        ],
+        // The action block sits directly under the heading
+        // (owner request 2026-11-29): it used to close the
+        // page, below every field and description, so on
+        // the TV the remote had to be walked the whole page
+        // before anything could be played. The order inside
+        // the block is play, TVで再生, delete, and the
+        // quality choice last (owner request 2026-12-01,
+        // numbered on the remote-cast preview): the primary
+        // action comes first, and the quality — chosen once
+        // and rarely revisited — closes the block. Delete's
+        // confirmation still asks first, as it always has.
+        // The block is the shared layout's, not the TV
+        // variant's alone: this view is one widget for every
+        // variant, and the primary action belongs near the
+        // heading on touch screens too, so the layout is
+        // shared rather than forked by variant.
         FilledButton.icon(
           onPressed: _starting ? null : () => _play(context, ref),
           icon: const Icon(Icons.play_arrow),
@@ -1484,6 +1672,20 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
         if (credentialsMissing) ...[
           const SizedBox(height: 8),
           const Text('録画の再生には資格情報のインポートが必要です。'),
+        ],
+        // Remote playback (owner request 2026-12-01):
+        // start this title on the paired TV instead of
+        // here. Shown only where the sender runs and a
+        // TV is registered — anywhere else the button
+        // could only report that it cannot send.
+        if (ref.watch(remoteCastSenderEnabledProvider) &&
+            ref.watch(remoteCastTargetProvider) != null) ...[
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _starting ? null : () => _playOnTv(context, ref),
+            icon: const Icon(Icons.tv_outlined),
+            label: const Text('TVで再生'),
+          ),
         ],
         const SizedBox(height: 12),
         OutlinedButton.icon(
@@ -1503,6 +1705,26 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
             style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
         ),
+        // The quality choice closes the action block
+        // (owner request 2026-12-01, above): it only
+        // exists where the title carries a mobile
+        // resource alongside the original.
+        if (mobileRes != null) ...[
+          const SizedBox(height: 16),
+          Text('再生画質', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          SegmentedButton<bool>(
+            segments: [
+              ButtonSegment(value: false, label: Text(originalLabel)),
+              const ButtonSegment(value: true, label: Text('モバイル')),
+            ],
+            selected: {useMobile},
+            onSelectionChanged: (selection) {
+              setState(() => _useMobileChoice = selection.first);
+              ref.read(playbackQualityProvider.notifier).set(selection.first);
+            },
+          ),
+        ],
         const SizedBox(height: 24),
         if (t.scheduledStart != null)
           FieldRow(
@@ -1562,6 +1784,17 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
           Text(t.longDescription!),
         ],
       ],
+    );
+  }
+
+  /// Sends this title to the paired TV (remote
+  /// playback): the TV resolves it against the unit and
+  /// plays it there with its own credentials.
+  Future<void> _playOnTv(BuildContext context, WidgetRef ref) async {
+    await sendRemoteCastCommand(
+      context,
+      ref,
+      RemoteCastCommand.playTitle(unitHost: reg.host, titleId: title.id),
     );
   }
 

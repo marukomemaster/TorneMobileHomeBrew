@@ -172,6 +172,16 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, REMOTE_CAST_RESIDENT_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "startResident" -> result.success(startResidentService())
+                    "stopResident" -> result.success(stopResidentService())
+                    "bringToFront" -> result.success(bringAppToFront())
+                    "isResident" -> result.success(isResidentServiceRunning())
+                    else -> result.notImplemented()
+                }
+            }
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, AKE_SOCKET_EVENTS_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -187,6 +197,63 @@ class MainActivity : FlutterActivity() {
     private fun emitAkeEvent(event: Map<String, Any?>) {
         mainHandler.post { akeEventSink?.success(event) }
     }
+
+    // Resident mode for the TV edition's cast receiver
+    // (owner request 2026-12-01): the foreground service
+    // that keeps this process alive is implemented in the
+    // TV flavor's source set and declared only in that
+    // flavor's manifest, so it is addressed by component
+    // name — in the standard edition the component does
+    // not exist and the starts answer false. The Dart
+    // side (lib/app/resident_service.dart) calls this
+    // bridge only on the TV edition and logs every answer.
+    private fun residentServiceIntent(): Intent =
+        Intent().setClassName(packageName, RESIDENT_SERVICE_CLASS)
+
+    private fun startResidentService(): Boolean =
+        try {
+            ContextCompat.startForegroundService(this, residentServiceIntent())
+            true
+        } catch (e: Exception) {
+            false
+        }
+
+    private fun stopResidentService(): Boolean =
+        try {
+            stopService(residentServiceIntent())
+        } catch (e: Exception) {
+            false
+        }
+
+    // Brings this app's task forward for a cast command
+    // that arrived while the app was in the background.
+    // Dispatching the intent is all the platform side can
+    // promise: background activity starts are restricted
+    // on Android 10+, and a refusal surfaces here as an
+    // exception or, on some systems, as a silently dropped
+    // start — the Dart side confirms the arrival through
+    // the lifecycle either way and holds the command for
+    // the next resume when the app stays in the back.
+    private fun bringAppToFront(): Boolean =
+        try {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                )
+            }
+            startActivity(intent)
+            true
+        } catch (e: Exception) {
+            false
+        }
+
+    // The service records its own running state (the
+    // RESIDENT_* names here and the service's PREFS_NAME /
+    // RUNNING_KEY there must stay in step).
+    private fun isResidentServiceRunning(): Boolean =
+        getSharedPreferences(RESIDENT_PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(RESIDENT_RUNNING_KEY, false)
 
     // SSDP M-SEARCH responses arrive as Wi-Fi multicast; without this
     // lock the driver may filter them out (plan 17).
@@ -517,6 +584,10 @@ class MainActivity : FlutterActivity() {
         private const val AKE_SOCKET_EVENTS_CHANNEL = "com.markun.tmhb/ake_socket_events"
         private const val CREDENTIAL_DOWNLOADS_CHANNEL = "com.markun.tmhb/credential_downloads"
         private const val EXTERNAL_BROWSER_CHANNEL = "com.markun.tmhb/external_browser"
+        private const val REMOTE_CAST_RESIDENT_CHANNEL = "com.markun.tmhb/remote_cast_resident"
+        private const val RESIDENT_SERVICE_CLASS = "com.markun.tmhb.RemoteCastResidentService"
+        private const val RESIDENT_PREFS_NAME = "tmhb_remote_cast_resident"
+        private const val RESIDENT_RUNNING_KEY = "running"
         private const val REQUEST_READ_EXTERNAL_STORAGE = 7411
         private const val REQUEST_WRITE_EXTERNAL_STORAGE = 7412
         private const val LOG_EXPORT_DIRECTORY_NAME = "tmhb-log"

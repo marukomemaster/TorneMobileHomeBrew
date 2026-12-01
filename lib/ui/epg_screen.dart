@@ -62,6 +62,7 @@ import 'epg_onair_policy.dart';
 import 'epg_repeat_policy.dart';
 import 'epg_reserved.dart';
 import 'epg_search_screen.dart';
+import 'epg_torne_policy.dart';
 import 'epg_zoom_policy.dart';
 import 'error_messages.dart';
 import 'format.dart';
@@ -69,6 +70,7 @@ import 'live_screen.dart';
 import 'player_record_policy.dart';
 import 'schedule_form.dart';
 import 'epg_subchannel_visibility.dart';
+import 'torne_style_policy.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
@@ -731,6 +733,10 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
             data: (guide) => _GuideView(
               reg: reg,
               reservedIndex: reservedIndex,
+              // The torne-style guide (epg_torne_policy.dart):
+              // the rainbow ruler and the pastel tiles ride
+              // along only where the reskin is in force.
+              torne: ref.watch(torneStyleProvider),
               // The viewer's not-watched channels drop out of
               // the guide as they do from the live list (owner
               // request 2026-11-26): the column itself goes,
@@ -806,6 +812,7 @@ class _GuideView extends StatefulWidget {
   const _GuideView({
     required this.reg,
     required this.reservedIndex,
+    required this.torne,
     required this.guide,
     required this.hiddenGenres,
     required this.onWatchEvent,
@@ -828,6 +835,13 @@ class _GuideView extends StatefulWidget {
 
   /// Which events already have a reservation (plan 120).
   final EpgReservedIndex reservedIndex;
+
+  /// Whether the torne-style guide paints (rainbow ruler,
+  /// pastel tiles — epg_torne_policy.dart). Threaded from
+  /// the screen, which reads the reskin gate; the TV and
+  /// desktop editions never set it, so their grid is the
+  /// classic one.
+  final bool torne;
   final EpgGuide guide;
 
   /// Genres the viewer marked as not watched (plan 95):
@@ -1074,6 +1088,7 @@ class _GuideViewState extends State<_GuideView> {
                             pxPerMinute: pxPerMinute,
                             dayCount: days.length,
                             rangeStart: rangeStart,
+                            torne: widget.torne,
                           ),
                         ),
                       ],
@@ -1100,6 +1115,7 @@ class _GuideViewState extends State<_GuideView> {
                             Expanded(
                               child: _ContinuousGrid(
                                 reg: widget.reg,
+                                torne: widget.torne,
                                 reservedIndex: widget.reservedIndex,
                                 services: guide.services,
                                 hiddenGenres: widget.hiddenGenres,
@@ -1238,6 +1254,7 @@ class _TimeRuler extends StatelessWidget {
     required this.pxPerMinute,
     required this.dayCount,
     required this.rangeStart,
+    required this.torne,
   });
 
   final ScrollController controller;
@@ -1253,14 +1270,26 @@ class _TimeRuler extends StatelessWidget {
   /// midnight): each midnight's date is read from it.
   final DateTime rangeStart;
 
+  /// Whether the torne-style guide paints: the ruler then
+  /// carries the rainbow band — one pastel segment per
+  /// hour, the hue wheel once around the clock
+  /// (epg_torne_policy.dart) — under the same labels.
+  final bool torne;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final dateStyle = theme.textTheme.labelSmall?.copyWith(
       fontSize: 9,
       fontWeight: FontWeight.bold,
-      color: theme.colorScheme.primary,
+      color: torne ? epgRulerHourTextColor : theme.colorScheme.primary,
     );
+    final hourStyle = torne
+        ? theme.textTheme.bodySmall?.copyWith(
+            color: epgRulerHourTextColor,
+            fontWeight: FontWeight.w600,
+          )
+        : theme.textTheme.bodySmall;
     return SingleChildScrollView(
       controller: controller,
       physics: const NeverScrollableScrollPhysics(),
@@ -1268,6 +1297,20 @@ class _TimeRuler extends StatelessWidget {
         height: dayCount * epgDayMinutes * pxPerMinute,
         child: Stack(
           children: [
+            // The rainbow band (torne style): an hour-tall
+            // segment per hour of every day, painted under
+            // the labels. The labels, the midnights and the
+            // scroll link are the classic ruler's, untouched.
+            if (torne)
+              for (var day = 0; day < dayCount; day++)
+                for (var hour = 0; hour < 24; hour++)
+                  Positioned(
+                    top: (day * epgDayMinutes + hour * 60) * pxPerMinute,
+                    left: 0,
+                    right: 0,
+                    height: 60 * pxPerMinute,
+                    child: ColoredBox(color: epgRulerHourColor(hour)),
+                  ),
             for (var day = 0; day < dayCount; day++) ...[
               // The day's date at its midnight, over the
               // hour 0 label that follows it.
@@ -1291,7 +1334,7 @@ class _TimeRuler extends StatelessWidget {
                   child: Text(
                     '$hour',
                     textAlign: TextAlign.center,
-                    style: theme.textTheme.bodySmall,
+                    style: hourStyle,
                   ),
                 ),
             ],
@@ -1323,6 +1366,7 @@ class _TimeRuler extends StatelessWidget {
 class _ContinuousGrid extends StatefulWidget {
   const _ContinuousGrid({
     required this.reg,
+    required this.torne,
     required this.reservedIndex,
     required this.services,
     required this.hiddenGenres,
@@ -1338,6 +1382,10 @@ class _ContinuousGrid extends StatefulWidget {
   });
 
   final RegisteredNasne reg;
+
+  /// Whether the torne-style guide paints (pastel tiles —
+  /// epg_torne_policy.dart), threaded to every tile.
+  final bool torne;
   final EpgReservedIndex reservedIndex;
   final List<EpgServiceGuide> services;
   final Set<int> hiddenGenres;
@@ -1536,6 +1584,7 @@ class _ContinuousGridState extends State<_ContinuousGrid> {
           key: ValueKey(
             '${service.channel.serviceId}-${event.eventId}-${event.start}',
           ),
+          torne: widget.torne,
           event: event,
           channel: service.channel,
           channelName: service.channel.serviceName,
@@ -1592,6 +1641,7 @@ class _ContinuousGridState extends State<_ContinuousGrid> {
 class _EventTile extends StatefulWidget {
   const _EventTile({
     super.key,
+    required this.torne,
     required this.event,
     required this.channel,
     required this.channelName,
@@ -1606,6 +1656,12 @@ class _EventTile extends StatefulWidget {
     required this.onWatch,
     required this.pxPerMinute,
   });
+
+  /// Whether the torne-style guide paints: the tile then
+  /// takes its genre's pastel (epg_torne_policy.dart)
+  /// instead of the classic blend. The frame — reserved
+  /// red over on-air accent — is shared either way.
+  final bool torne;
 
   final EpgEvent event;
   final Channel channel;
@@ -1783,6 +1839,49 @@ class _EventTileState extends State<_EventTile> {
     }
   }
 
+  /// The tile's background. A suppressed genre paints
+  /// the plain surface in both styles — drawing the eye
+  /// is what suppression is against. Otherwise the
+  /// classic guide blends the genre colour over the
+  /// surface (epg_genre.dart), deepened on air
+  /// (epg_onair_policy.dart); the torne guide paints the
+  /// genre's pastel instead (epg_torne_policy.dart),
+  /// deepened on air by the saturated colour over the
+  /// pastel. The fallback for a genre without a colour
+  /// is shared.
+  Color _tileColor(
+    ThemeData theme, {
+    required bool onAir,
+    required bool suppressed,
+  }) {
+    if (suppressed) return theme.colorScheme.surface;
+    final fallback = theme.colorScheme.surfaceContainerHighest;
+    if (widget.torne) {
+      return onAir
+          ? epgTorneOnAirTileColor(
+              genreLevel1: widget.event.genreLevel1,
+              fallback: fallback,
+              accent: theme.colorScheme.primary,
+            )
+          : epgTorneGenreTileColor(
+              genreLevel1: widget.event.genreLevel1,
+              fallback: fallback,
+            );
+    }
+    return onAir
+        ? epgOnAirTileColor(
+            genreLevel1: widget.event.genreLevel1,
+            surface: theme.colorScheme.surface,
+            fallback: fallback,
+            accent: theme.colorScheme.primary,
+          )
+        : epgGenreTileColor(
+            genreLevel1: widget.event.genreLevel1,
+            surface: theme.colorScheme.surface,
+            fallback: fallback,
+          );
+  }
+
   void _handleTap() {
     if (_swallowNextTap) {
       _swallowNextTap = false;
@@ -1839,6 +1938,9 @@ class _EventTileState extends State<_EventTile> {
         epgEventIsOnAir(start: event.start, end: event.end, now: DateTime.now());
     final title = event.title;
     final timeText = formatTimeJst(event.start);
+    // (The tile's background is _tileColor's: the classic
+    // genre blend, or the torne pastel where the reskin
+    // paints.)
     final timeStyle = theme.textTheme.labelSmall?.copyWith(
       color: theme.colorScheme.primary,
       fontWeight: FontWeight.bold,
@@ -1877,20 +1979,7 @@ class _EventTileState extends State<_EventTile> {
             // surface instead, with no text below. A tile on
             // air paints the deepened on-air tint instead of
             // the resting one.
-            color: suppressed
-                ? theme.colorScheme.surface
-                : onAir
-                ? epgOnAirTileColor(
-                    genreLevel1: event.genreLevel1,
-                    surface: theme.colorScheme.surface,
-                    fallback: theme.colorScheme.surfaceContainerHighest,
-                    accent: theme.colorScheme.primary,
-                  )
-                : epgGenreTileColor(
-                    genreLevel1: event.genreLevel1,
-                    surface: theme.colorScheme.surface,
-                    fallback: theme.colorScheme.surfaceContainerHighest,
-                  ),
+            color: _tileColor(theme, onAir: onAir, suppressed: suppressed),
             borderRadius: BorderRadius.circular(3),
             // Tiles too short for their text must not paint outside
             // their box: spilled glyphs used to bleed into the tile

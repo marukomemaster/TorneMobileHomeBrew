@@ -18,6 +18,7 @@ import 'app/android_sdk.dart';
 import 'app/bootstrap.dart';
 import 'app/variant.dart';
 import 'core/diagnostics.dart';
+import 'ui/torne_style_policy.dart';
 import 'ui/widgets.dart';
 import 'app/lifecycle_log.dart';
 import 'app/providers.dart';
@@ -65,20 +66,26 @@ Future<void> runTmhbApp(AppVariant variant) async {
   );
 }
 
-class TmhbApp extends StatelessWidget {
+class TmhbApp extends ConsumerWidget {
   const TmhbApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    // The torne-style reskin (torne_style_policy.dart) swaps
+    // the theme on the standard Android edition only; every
+    // other build keeps the indigo theme it has always had.
+    final torne = ref.watch(torneStyleProvider);
     return MaterialApp(
       title: 'torne mobile HB',
       // A tap outside a text field dismisses the keyboard
       // anywhere in the app (plan 54).
       builder: (context, child) =>
           KeyboardDismissOnTap(child: child ?? const SizedBox.shrink()),
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.indigo),
-      ),
+      theme: torne
+          ? buildTorneTheme()
+          : ThemeData(
+              colorScheme: ColorScheme.fromSeed(seedColor: Colors.indigo),
+            ),
       home: const AppShell(),
     );
   }
