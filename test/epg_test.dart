@@ -6,8 +6,10 @@
 /// programme data is stored in the repository.
 library;
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -251,6 +253,58 @@ List<int> syntheticLogoFile() {
   return out.toBytes().map((b) => b ^ epgXorKey).toList();
 }
 
+/// A synthetic 64x36 palette PNG (color type 3, bit depth 8,
+/// pixel indices 0..64) with NO PLTE chunk — the exact shape the
+/// real unit returns for every channel logo (measured 2026-12-02:
+/// chunk sequence IHDR, IDAT, IEND only, which the image codec
+/// rejects because PLTE is mandatory for color type 3).
+final palettelessLogoPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAEAAAAAkCAMAAAAO0sygAAAArklEQVR4nKXLRWLCAAAAwQ0EghMs'
+  'OASrQIu0eIX+/1V9xM59IMhkw1w+KhRL5Uq1Vo8bzVa7k3R7/cFwNJ5M09l8sVw9Pb+8rjdv79vd'
+  '/vDxeTydL9fb/ev75/dh/x/2I3+A/BnkzyJ/iPw55M8jf4T8BeQvIn8J+cvIX0H+KvLXkL+O/DHy'
+  'N5C/ifwt5G8jfwf5E+TvIn8P+fvIP0D+IfKPkH+M/BPknyJ/ivyzfzd/If3M3b8BAAAAAElFTkSu'
+  'QmCC',
+);
+
+List<int> logoFileWithPng(List<int> png) {
+  final out = BytesBuilder();
+  out.add(ZLibEncoder().convert([7, 225, 10, 24, 11, 10, 28, 0])); // header
+  out.add(ZLibEncoder().convert(_logoRecord(0x3333, png)));
+  out.add(ZLibEncoder().convert(_logoRecord(0x4444, null)));
+  return out.toBytes().map((b) => b ^ epgXorKey).toList();
+}
+
+/// Walks a PNG's chunks, returning (type, length) pairs in order.
+List<(String, int)> pngChunks(List<int> png) {
+  final chunks = <(String, int)>[];
+  var pos = 8;
+  while (pos + 8 <= png.length) {
+    final len = (png[pos] << 24) |
+        (png[pos + 1] << 16) |
+        (png[pos + 2] << 8) |
+        png[pos + 3];
+    chunks.add((String.fromCharCodes(png.sublist(pos + 4, pos + 8)), len));
+    pos += 12 + len;
+  }
+  return chunks;
+}
+
+/// Returns the data bytes of the first chunk of [type] in [png].
+Uint8List pngChunkData(List<int> png, String type) {
+  var pos = 8;
+  while (pos + 8 <= png.length) {
+    final len = (png[pos] << 24) |
+        (png[pos + 1] << 16) |
+        (png[pos + 2] << 8) |
+        png[pos + 3];
+    if (String.fromCharCodes(png.sublist(pos + 4, pos + 8)) == type) {
+      return Uint8List.fromList(png.sublist(pos + 8, pos + 8 + len));
+    }
+    pos += 12 + len;
+  }
+  throw StateError('chunk $type not found');
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -390,6 +444,55 @@ void main() {
       final logos = parseChannelLogos(syntheticLogoFile());
       expect(logos.keys, [0x3333]);
       expect(logos[0x3333]!.sublist(0, 4), [0x89, 0x50, 0x4e, 0x47]);
+    });
+
+    test('a palette PNG without PLTE gains the fixed palette and decodes',
+        () async {
+      // The fixture is the unit's real shape: no PLTE anywhere.
+      expect(pngChunks(palettelessLogoPng).map((c) => c.$1),
+          ['IHDR', 'IDAT', 'IEND']);
+      final logos = parseChannelLogos(logoFileWithPng(palettelessLogoPng));
+      final png = logos[0x3333]!;
+      // The ARIB common fixed-colour PLTE (256 entries) and its
+      // tRNS are inserted before the first IDAT.
+      expect(pngChunks(png).map((c) => c.$1),
+          ['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND']);
+      expect(pngChunks(png)[1].$2, 256 * 3);
+      expect(pngChunks(png)[2].$2, 128);
+      // Spot-check the standard palette (TR-B14 appendix 1 /
+      // ITU-T H.763.1 Annex A).
+      final plte = pngChunkData(png, 'PLTE');
+      List<int> rgbAt(int i) => plte.sublist(i * 3, i * 3 + 3);
+      expect(rgbAt(1), [255, 0, 0]);
+      expect(rgbAt(7), [255, 255, 255]);
+      expect(rgbAt(15), [170, 170, 170]);
+      expect(rgbAt(22), [0, 170, 255]);
+      expect(rgbAt(36), [85, 170, 255]);
+      expect(rgbAt(53), [255, 0, 85]);
+      expect(rgbAt(64), [255, 255, 170]);
+      expect(rgbAt(86), [0, 170, 255]); // alpha-128 repeat of 22
+      expect(rgbAt(127), [255, 255, 85]); // alpha-128 repeat of 63
+      // Alpha table: index 8 transparent, 65-127 at alpha 128,
+      // the rest opaque.
+      final trns = pngChunkData(png, 'tRNS');
+      expect(trns[0], 255);
+      expect(trns[8], 0);
+      expect(trns[64], 255);
+      expect(trns[65], 128);
+      expect(trns[127], 128);
+      // And the codec, which rejects the raw fixture, accepts it.
+      final codec = await ui.instantiateImageCodec(png);
+      final frame = await codec.getNextFrame();
+      expect(frame.image.width, 64);
+      expect(frame.image.height, 36);
+      frame.image.dispose();
+      codec.dispose();
+    });
+
+    test('a PNG that already has PLTE passes through unchanged', () {
+      final once = parseChannelLogos(logoFileWithPng(palettelessLogoPng));
+      final twice = parseChannelLogos(logoFileWithPng(once[0x3333]!));
+      expect(twice[0x3333], once[0x3333]);
     });
   });
 

@@ -136,7 +136,12 @@ class WebApiEpgService {
       WebApiEndpoints.channelLogoDataGet,
       params: {'broadcastingType': '$broadcastingType'},
     );
-    return parseChannelLogos(raw);
+    final logos = parseChannelLogos(raw);
+    _diag(
+      DiagCategory.epg,
+      'channel logos type=$broadcastingType: ${logos.length} logos',
+    );
+    return logos;
   }
 }
 

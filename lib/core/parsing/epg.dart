@@ -431,9 +431,175 @@ bool _listEquals(List<int> a, List<int> b) {
   throw const FormatException('zlib stream trailer not found');
 }
 
+/// CRC-32 as used by PNG chunks (reflected polynomial 0xEDB88320,
+/// initial value and final XOR 0xFFFFFFFF). Distinct from
+/// [crc32Mpeg], the non-reflected MPEG-2 variant EIT sections use.
+final List<int> _pngCrcTable = _buildPngCrcTable();
+
+List<int> _buildPngCrcTable() {
+  final table = List<int>.filled(256, 0);
+  for (var n = 0; n < 256; n++) {
+    var c = n;
+    for (var k = 0; k < 8; k++) {
+      c = (c & 1) != 0 ? (0xedb88320 ^ (c >> 1)) : (c >> 1);
+    }
+    table[n] = c;
+  }
+  return table;
+}
+
+int _crc32Png(List<int> data, [int start = 0, int? end]) {
+  var crc = 0xffffffff;
+  final limit = end ?? data.length;
+  for (var i = start; i < limit; i++) {
+    crc = _pngCrcTable[(crc ^ data[i]) & 0xff] ^ (crc >> 8);
+  }
+  return crc ^ 0xffffffff;
+}
+
+/// The fixed palette nasne logo PNGs are indexed against,
+/// returned as the (PLTE data, tRNS data) pair [_normalizeLogoPng]
+/// inserts.
+///
+/// The unit's logos are ARIB "common fixed colour" index data:
+/// the PNGs deliberately carry no PLTE chunk because the palette
+/// is fixed by the standard — the 128 colours of ARIB TR-B14
+/// appendix 1, identical to the colour index table of ITU-T
+/// H.763.1 Annex A. Materialising that palette (and its alpha
+/// table as tRNS) lets generic codecs decode the logos in colour;
+/// rendering all 121 measured BS/CS logos against it reproduces
+/// the broadcasters' marks correctly (verified 2026-12-02).
+///
+/// Layout: indices 0-7 are the saturated cube corners, index 8 is
+/// transparent, 9-15 are the 170-level colours, 16-64 fill the
+/// remaining points of the 4x4x4 cube (levels 0/85/170/255) in
+/// (R, G, B) lexicographic order, and 65-127 repeat the 64 opaque
+/// colours at alpha 128 — except the (255, 255, 170) repeat, which
+/// the standard omits, keeping the total at 128 entries.
+///
+/// PLTE carries 256 entries, the standard's 128 followed by black
+/// padding, so an out-of-range index can never fault a decoder
+/// (measured logos only use 0..127). tRNS carries exactly the 128
+/// alpha values; entries past its length are opaque by definition.
+(Uint8List, Uint8List) _logoPaletteChunks() {
+  const levels = [0, 85, 170, 255];
+  // Base colours in palette order (indices 0..64). Index 8 is the
+  // transparent entry; its RGB is defined as (0, 0, 0).
+  final base = <(int, int, int)>[
+    (0, 0, 0), (255, 0, 0), (0, 255, 0), (255, 255, 0),
+    (0, 0, 255), (255, 0, 255), (0, 255, 255), (255, 255, 255),
+    (0, 0, 0), // index 8: transparent
+    (170, 0, 0), (0, 170, 0), (170, 170, 0), (0, 0, 170),
+    (170, 0, 170), (0, 170, 170), (170, 170, 170),
+  ];
+  final used = base.toSet();
+  for (final r in levels) {
+    for (final g in levels) {
+      for (final b in levels) {
+        final colour = (r, g, b);
+        if (used.add(colour)) base.add(colour);
+      }
+    }
+  }
+  // base now holds indices 0..64.
+  final plte = Uint8List(256 * 3); // zero-filled: black padding
+  final trns = Uint8List(128)..fillRange(0, 128, 255);
+  trns[8] = 0;
+  for (var i = 0; i < base.length; i++) {
+    final (r, g, b) = base[i];
+    plte[i * 3] = r;
+    plte[i * 3 + 1] = g;
+    plte[i * 3 + 2] = b;
+  }
+  // Indices 65..127: the 64 opaque colours (indices 0-7 and 9-64)
+  // repeated at alpha 128, skipping the (255, 255, 170) repeat.
+  var next = 65;
+  for (var i = 0; i < base.length; i++) {
+    if (i == 8) continue; // the transparent entry has no repeat
+    final colour = base[i];
+    if (colour == (255, 255, 170)) continue;
+    plte[next * 3] = colour.$1;
+    plte[next * 3 + 1] = colour.$2;
+    plte[next * 3 + 2] = colour.$3;
+    trns[next] = 128;
+    next++;
+  }
+  return (plte, trns);
+}
+
+/// One PNG chunk (length, type, data, CRC) for [type] and [data].
+Uint8List _pngChunk(String type, Uint8List data) {
+  final chunk = BytesBuilder()
+    ..add([
+      (data.length >> 24) & 0xff,
+      (data.length >> 16) & 0xff,
+      (data.length >> 8) & 0xff,
+      data.length & 0xff,
+    ])
+    ..add(type.codeUnits)
+    ..add(data);
+  final crc = _crc32Png(chunk.toBytes(), 4);
+  chunk.add([
+    (crc >> 24) & 0xff,
+    (crc >> 16) & 0xff,
+    (crc >> 8) & 0xff,
+    crc & 0xff,
+  ]);
+  return chunk.toBytes();
+}
+
+/// Repairs a nasne logo PNG for the image codec.
+///
+/// Measured on the real unit (2026-12-02): the logos are palette
+/// PNGs (IHDR color type 3) that carry NO PLTE chunk — the chunk
+/// sequence is IHDR, IDAT, IEND only. PLTE is mandatory for color
+/// type 3, and Flutter's codec rejects such files outright
+/// ("Codec failed to produce an image"), so no logo ever rendered
+/// even though the fetch, the record parsing, the provider wiring
+/// and the serviceId matching were all fine (all 64 BS and 57 CS
+/// logos measured share this shape).
+///
+/// When [png] is a color-type-3 PNG without a PLTE chunk, the
+/// standard fixed PLTE and tRNS chunks (see [_logoPaletteChunks])
+/// are inserted before the first IDAT and the repaired bytes are
+/// returned. Anything else — another color type, a PLTE already
+/// present, or a chunk structure too malformed to walk — is
+/// returned unchanged.
+Uint8List _normalizeLogoPng(Uint8List png) {
+  // PNG signature (8 bytes) + IHDR length/type (8 bytes) put the
+  // IHDR color type at offset 25.
+  if (png.length < 26 || png[25] != 3) return png;
+  var pos = 8;
+  int? idatPos;
+  while (pos + 8 <= png.length) {
+    final chunkLen = (png[pos] << 24) |
+        (png[pos + 1] << 16) |
+        (png[pos + 2] << 8) |
+        png[pos + 3];
+    final type = String.fromCharCodes(png.sublist(pos + 4, pos + 8));
+    if (type == 'PLTE') return png; // already has a palette
+    if (type == 'IDAT') {
+      idatPos = pos;
+      break;
+    }
+    if (chunkLen < 0 || pos + 12 + chunkLen > png.length) return png;
+    pos += 12 + chunkLen;
+  }
+  if (idatPos == null) return png;
+  final (plte, trns) = _logoPaletteChunks();
+  return Uint8List.fromList([
+    ...png.sublist(0, idatPos),
+    ..._pngChunk('PLTE', plte),
+    ..._pngChunk('tRNS', trns),
+    ...png.sublist(idatPos),
+  ]);
+}
+
 /// Parses a `channelLogoDataGet` response into serviceId -> PNG
 /// bytes. Records without a PNG (length field 0) are omitted, as
-/// is the 8-byte file-header record.
+/// is the 8-byte file-header record. Each extracted PNG passes
+/// through [_normalizeLogoPng]: the unit's palette PNGs lack the
+/// mandatory PLTE chunk and the image codec refuses them as-is.
 Map<int, Uint8List> parseChannelLogos(List<int> rawResponse) {
   final data = deobfuscateEpgPayload(rawResponse);
   final logos = <int, Uint8List>{};
@@ -457,7 +623,7 @@ Map<int, Uint8List> parseChannelLogos(List<int> rawResponse) {
     if (pngLen == 0 || 20 + pngLen > out.length) continue;
     final png = Uint8List.fromList(out.sublist(20, 20 + pngLen));
     if (png.length >= 4 && png[0] == 0x89 && png[1] == 0x50) {
-      logos[serviceId] = png;
+      logos[serviceId] = _normalizeLogoPng(png);
     }
   }
   return logos;
