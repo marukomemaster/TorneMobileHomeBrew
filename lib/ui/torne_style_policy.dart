@@ -43,6 +43,16 @@ bool useTorneStyle({required bool isTvVariant, required bool isAndroid}) =>
 const int torneScheduleTitleLines = 2;
 const int torneScheduleSubtitleLines = 2;
 
+/// The channel number's torne-style label (owner request
+/// 2026-12-02): the value is the channel list's own
+/// `channelNumber` — the recorded-titles and reservation
+/// rows' source, so one channel reads as the same number
+/// on every screen — padded to the three digits the
+/// official app shows (031 / 101 / 218). Numbers already
+/// three digits or longer pass through untouched.
+String torneChannelNumberText(int channelNumber) =>
+    channelNumber.toString().padLeft(3, '0');
+
 /// The home launcher buttons' diameters (owner report
 /// 2026-12-02, from the owner's own side-by-side photos
 /// of this app's home and the official app's home on the

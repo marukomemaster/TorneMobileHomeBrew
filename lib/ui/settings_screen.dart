@@ -33,6 +33,8 @@ import 'hidden_channels_screen.dart';
 import 'player_dialogue_policy.dart';
 import 'player_hwdec_policy.dart';
 import 'player_volume_policy.dart';
+import 'startup_screen_policy.dart';
+import 'subtitle_settings_screen.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
@@ -320,6 +322,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             isWindows: Platform.isWindows,
           ))
             const DialogueEnhanceSetting(),
+          // The subtitle display settings (owner request,
+          // 2026-12-02): the stored caption default and
+          // style, on a screen of their own with a style
+          // preview (see subtitle_settings_screen.dart).
+          // Offered on every platform: the choices steer
+          // the player's caption path wherever it runs,
+          // unlike the boost / dialogue choices above,
+          // whose scope follows the reports they answer.
+          ListTile(
+            title: const Text('字幕表示設定'),
+            subtitle: Text(
+              subtitleSettingsSummary(ref.watch(subtitleSettingsProvider)),
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => const SubtitleSettingsScreen(),
+              ),
+            ),
+          ),
           SwitchListTile(
             title: const Text('CM自動スキップ'),
             subtitle: const Text('録画再生で、短いチャプター区間をCMとみなして自動で飛ばします'),
@@ -327,6 +350,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onChanged: (value) =>
                 ref.read(cmAutoSkipProvider.notifier).set(value),
           ),
+          // Next-episode auto-play (owner request,
+          // 2026-12-02): the same series' next episode,
+          // read from the recorded titles, is offered
+          // just before a recording ends and started
+          // when it completes (see
+          // player_next_episode_policy.dart). On by
+          // default, the reference app's default.
+          SwitchListTile(
+            title: const Text('次話を自動連続再生'),
+            subtitle: const Text('録画再生の終了15秒前に次話を表示し、終わったら自動で次話を再生します'),
+            value: ref.watch(nextEpisodeAutoPlayProvider),
+            onChanged: (value) =>
+                ref.read(nextEpisodeAutoPlayProvider.notifier).set(value),
+          ),
+          const Divider(),
+          // The startup screen choice (owner request,
+          // 2026-12-02): an app-level behaviour, grouped
+          // after the playback section it sits next to in
+          // effect (the shell's first tab).
+          _sectionTitle(context, 'アプリ'),
+          const StartupScreenSetting(),
           const Divider(),
           _sectionTitle(context, '録画再生 (DTCP-IP)'),
           ListTile(
@@ -689,10 +733,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         showSnack(context, 'このプラットフォームではブラウザを開けません');
       }
     } catch (e) {
-      ref.read(diagLogProvider)(
-        DiagCategory.ui,
-        'nasne home open failed: $e',
-      );
+      ref.read(diagLogProvider)(DiagCategory.ui, 'nasne home open failed: $e');
       if (!mounted) return;
       showSnack(context, 'nasne HOME を開けませんでした');
     }
@@ -1002,5 +1043,76 @@ class DialogueEnhanceSetting extends ConsumerWidget {
         ],
       ),
     );
+  }
+}
+
+/// The startup screen choice (owner request, 2026-12-02):
+/// which tab a cold start opens on (see
+/// startup_screen_policy.dart for the choices and how
+/// the choice reaches the first tab). The tile shows
+/// the choice in force; tapping opens the picker
+/// dialog. Changing the choice never moves the tab on
+/// screen — it applies from the next launch, which the
+/// tile's subtitle says.
+class StartupScreenSetting extends ConsumerWidget {
+  const StartupScreenSetting({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final screen = ref.watch(startupScreenProvider);
+    return ListTile(
+      title: const Text('起動時に開く画面'),
+      subtitle: Text('現在：${screen.label}（次回起動時から反映されます）'),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => _pickScreen(context, ref, screen),
+    );
+  }
+
+  Future<void> _pickScreen(
+    BuildContext context,
+    WidgetRef ref,
+    StartupScreen current,
+  ) async {
+    final picked = await showDialog<StartupScreen>(
+      context: context,
+      builder: (context) {
+        // TV: the choice in force takes focus as the
+        // dialog opens, as in the decode mode picker
+        // (plan 134).
+        final tv = isTvVariant(context);
+        return AlertDialog(
+          title: const Text('起動時に開く画面'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: StartupScreen.values.length,
+              itemBuilder: (context, index) {
+                final screen = StartupScreen.values[index];
+                return ListTile(
+                  autofocus: tv && screen == current,
+                  leading: Icon(
+                    screen == current
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                  ),
+                  title: Text(screen.label),
+                  onTap: () => Navigator.pop(context, screen),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('キャンセル'),
+            ),
+          ],
+        );
+      },
+    );
+    if (picked != null && picked != current) {
+      await ref.read(startupScreenProvider.notifier).select(picked);
+    }
   }
 }

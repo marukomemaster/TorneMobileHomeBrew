@@ -589,9 +589,8 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   }
 
   /// Invalidates the selected band's guide providers. A
-  /// refresh also drops the band's channel logos (terrestrial
-  /// and BS; CS fetches no logos, plan 137); the error retry
-  /// leaves logos alone, as it always has.
+  /// refresh also drops the band's channel logos; the
+  /// error retry leaves logos alone, as it always has.
   void _invalidateBandGuide(RegisteredNasne reg, {required bool refresh}) {
     switch (_selectedBand) {
       case bsBroadcastingType:
@@ -601,6 +600,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
       case csBroadcastingType:
         ref.invalidate(csChannelsProvider(reg));
         ref.invalidate(csEpgGuideProvider(reg));
+        if (refresh) ref.invalidate(csChannelLogosProvider(reg));
       default:
         ref.invalidate(epgGuideProvider(reg));
         if (refresh) ref.invalidate(channelLogosProvider(reg));
@@ -679,13 +679,15 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
       csBroadcastingType => ref.watch(csEpgGuideProvider(reg)),
       _ => ref.watch(epgGuideProvider(reg)),
     };
-    // CS channel logos are not fetched (unmeasured, plan 137);
-    // the header falls back to channel names alone.
+    // Every band fetches its logos from the unit (CS
+    // measured 2026-12-02, see cs_epg_providers.dart).
     final logos = switch (_selectedBand) {
       bsBroadcastingType =>
         ref.watch(bsChannelLogosProvider(reg)).value ??
             const <int, List<int>>{},
-      csBroadcastingType => const <int, List<int>>{},
+      csBroadcastingType =>
+        ref.watch(csChannelLogosProvider(reg)).value ??
+            const <int, List<int>>{},
       _ =>
         ref.watch(channelLogosProvider(reg)).value ?? const <int, List<int>>{},
     };
@@ -1111,6 +1113,7 @@ class _GuideViewState extends State<_GuideView> {
                               services: guide.services,
                               logos: widget.logos,
                               columnWidth: columnWidth,
+                              torne: widget.torne,
                             ),
                             Expanded(
                               child: _ContinuousGrid(
@@ -1192,6 +1195,7 @@ class _ChannelHeader extends StatelessWidget {
     required this.services,
     required this.logos,
     required this.columnWidth,
+    required this.torne,
   });
 
   final List<EpgServiceGuide> services;
@@ -1201,6 +1205,13 @@ class _ChannelHeader extends StatelessWidget {
   /// (epg_layout_policy.dart): the header cell over
   /// each grid column.
   final double columnWidth;
+
+  /// Whether the torne style is in force: the header
+  /// then carries the channel number chip beside the
+  /// station logo (owner request 2026-12-02, the
+  /// official guide's shape). The classic header is
+  /// the logo over the name, as it has always been.
+  final bool torne;
 
   @override
   Widget build(BuildContext context) {
@@ -1217,7 +1228,28 @@ class _ChannelHeader extends StatelessWidget {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    if (logos[service.channel.serviceId] != null)
+                    if (torne)
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (logos[service.channel.serviceId] != null) ...[
+                            SizedBox(
+                              height: 24,
+                              child: Image.memory(
+                                Uint8List.fromList(
+                                  logos[service.channel.serviceId]!,
+                                ),
+                                fit: BoxFit.contain,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          _ChannelNumberChip(
+                            number: service.channel.channelNumber,
+                          ),
+                        ],
+                      )
+                    else if (logos[service.channel.serviceId] != null)
                       SizedBox(
                         height: 24,
                         child: Image.memory(
@@ -1237,6 +1269,36 @@ class _ChannelHeader extends StatelessWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// The torne-style header's channel number chip (owner
+/// request 2026-12-02): the channel list's own number —
+/// the recorded / reservation rows' source — in a small
+/// grey rounded box beside the station logo, the
+/// official guide's shape. It shows on every band, CS
+/// included, beside the logo where the unit serves one.
+class _ChannelNumberChip extends StatelessWidget {
+  const _ChannelNumberChip({required this.number});
+
+  final int number;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        torneChannelNumberText(number),
+        style: theme.textTheme.labelMedium?.copyWith(
+          fontWeight: FontWeight.w700,
+        ),
       ),
     );
   }

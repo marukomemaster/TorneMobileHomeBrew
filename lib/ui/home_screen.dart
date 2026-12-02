@@ -11,6 +11,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/auto_record_providers.dart';
+import '../app/bs_epg_providers.dart';
+import '../app/cs_epg_providers.dart';
 import '../app/state.dart';
 import '../core/core.dart';
 import 'auto_record_screen.dart';
@@ -504,12 +506,15 @@ int? _hddFreePercent(List<HddDetail> details) {
 /// in the space the bottom-anchored launcher leaves at
 /// the top of the home — the official app's mascot bubble
 /// re-cast with this app's own assistant (the name
-/// Korosuke and a code-drawn avatar disc; no Sony artwork).
+/// Korosuke and the owner's face photo of the character
+/// as the avatar; no Sony artwork).
 /// Which line, of the candidates the facts support, is
 /// the pure policy's call (home_korosuke_policy.dart);
 /// this widget only gathers the facts from the providers
 /// the home already reads, plus the title list for the
-/// unwatched count. A fact whose fetch has not landed
+/// unwatched count and the held guides for the news
+/// lines (the next premiere, the next programme with a
+/// familiar face). A fact whose fetch has not landed
 /// drops its line rather than guessing, and the greeting
 /// always remains, so the bubble is never empty. A tap
 /// cycles to the next candidate when there is more than
@@ -555,10 +560,39 @@ class _KorosukeBubbleState extends ConsumerState<_KorosukeBubble> {
         : korosukeTodaySchedules(schedules, now);
     final stage = ref.watch(titlesProvider(reg)).value;
     final hdd = ref.watch(hddDetailsProvider(reg)).value;
+    // The guide news: the next premiere and the next
+    // programme with a familiar face, read off the held
+    // guides (the same futures the auto record check
+    // reads, so no fetch of the bubble's own). A band
+    // whose guide has not landed contributes nothing
+    // yet, and without the schedule list the
+    // already-reserved exclusion cannot run — both
+    // facts stay unknown until their inputs land, and
+    // the candidates appear then.
+    final terrestrialGuide = ref.watch(epgGuideProvider(reg)).value;
+    final bsGuide = ref.watch(bsEpgGuideProvider(reg)).value;
+    final csGuide = ref.watch(csEpgGuideProvider(reg)).value;
+    final guides = <EpgGuide>[?terrestrialGuide, ?bsGuide, ?csGuide];
+    final newProgramme = schedules == null || guides.isEmpty
+        ? null
+        : korosukeNewProgramme(guides, schedules, now);
+    final castProgramme = schedules == null || guides.isEmpty
+        ? null
+        : korosukeCastProgramme(
+            guides,
+            schedules,
+            stage == null ? const [] : korosukeFrequentCast(stage.titles),
+            now,
+          );
     final lines = korosukeLines(
       KorosukeFacts(
         autoRecordedTitle: latest?.title,
         autoRecordedByAutoPick: latest?.byAutoPick ?? false,
+        newProgrammeStart: newProgramme?.start,
+        newProgrammeTitle: newProgramme?.title,
+        castPerformerName: castProgramme?.name,
+        castProgrammeStart: castProgramme?.start,
+        castProgrammeTitle: castProgramme?.title,
         todayScheduleCount: today?.count ?? 0,
         nextScheduleStart: today?.nextStart,
         nextScheduleTitle: today?.nextTitle,
@@ -667,10 +701,17 @@ class _KorosukeBubbleState extends ConsumerState<_KorosukeBubble> {
   }
 }
 
-/// Korosuke's avatar: a glossy disc in the ranking
-/// buttons' pink ramp with the character コ, drawn in
-/// code — the assistant has no artwork in the app, and
-/// none is bundled for this.
+/// The bundled asset path of Korosuke's face photo
+/// (owner-supplied, 2026-12-02).
+const korosukeAvatarAsset = 'assets/images/korosuke_avatar.png';
+
+/// Korosuke's avatar: the owner's face photo of the
+/// character, clipped to the same 40px disc the bubble
+/// has always carried (owner request 2026-12-02 — the
+/// code-drawn pink disc with the character コ read as
+/// lonely). If the asset ever fails to load, the disc
+/// falls back to that drawn form, so the bubble never
+/// loses its face.
 class _KorosukeAvatar extends StatelessWidget {
   const _KorosukeAvatar();
 
@@ -681,16 +722,40 @@ class _KorosukeAvatar extends StatelessWidget {
       height: 40,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        gradient: const LinearGradient(
+        border: Border.all(color: Colors.white, width: 2),
+        boxShadow: const [
+          BoxShadow(color: Colors.black26, blurRadius: 6, offset: Offset(0, 3)),
+        ],
+      ),
+      child: ClipOval(
+        child: Image.asset(
+          korosukeAvatarAsset,
+          fit: BoxFit.cover,
+          errorBuilder: (context, error, stackTrace) =>
+              const _KorosukeAvatarDisc(),
+        ),
+      ),
+    );
+  }
+}
+
+/// The drawn fallback avatar: a glossy disc in the
+/// ranking buttons' pink ramp with the character コ,
+/// shown only when the bundled face photo cannot load.
+class _KorosukeAvatarDisc extends StatelessWidget {
+  const _KorosukeAvatarDisc();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: const BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: TornePalette.rankingPink,
           stops: [0, 0.55, 1],
         ),
-        border: Border.all(color: Colors.white, width: 2),
-        boxShadow: const [
-          BoxShadow(color: Colors.black26, blurRadius: 6, offset: Offset(0, 3)),
-        ],
       ),
       child: const Center(
         child: Text(

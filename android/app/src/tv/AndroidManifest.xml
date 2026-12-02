@@ -25,7 +25,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
 
     <application
-        android:label="torne mobile HB TV"
+        android:label="ネコロ助"
         tools:replace="android:label">
         <!-- Implemented in this flavor's source set
              (RemoteCastResidentService.kt); the standard

@@ -431,17 +431,21 @@ class _CandidatesView extends ConsumerWidget {
 }
 
 /// The channel logo bytes for one hit, from the logo
-/// maps the guide screen reads: terrestrial and BS
-/// fetch logos; CS fetches none (plan 137), so a CS
-/// programme's card falls back to its genre block.
+/// maps the guide screen reads: every band fetches its
+/// logos from the unit the same way (CS measured
+/// 2026-12-02, see cs_epg_providers.dart); a channel
+/// whose band map has no logo falls back to its genre
+/// block.
 List<int>? _onAirLogoFor(
   EpgSearchHit hit,
   Map<int, List<int>> terrestrialLogos,
   Map<int, List<int>> bsLogos,
+  Map<int, List<int>> csLogos,
 ) {
   final logos = switch (hit.channel.broadcastingType) {
     2 => terrestrialLogos,
     3 => bsLogos,
+    4 => csLogos,
     _ => const <int, List<int>>{},
   };
   return logos[hit.channel.serviceId];
@@ -684,6 +688,8 @@ class _OnAirView extends ConsumerWidget {
         ref.watch(channelLogosProvider(reg)).value ?? const <int, List<int>>{};
     final bsLogos =
         ref.watch(bsChannelLogosProvider(reg)).value ?? const <int, List<int>>{};
+    final csLogos =
+        ref.watch(csChannelLogosProvider(reg)).value ?? const <int, List<int>>{};
     final reservedIndex = EpgReservedIndex.fromSchedules(data.schedules);
     void openDetail(OnAirRankedProgramme entry) {
       final hit = entry.hit;
@@ -716,6 +722,7 @@ class _OnAirView extends ConsumerWidget {
                         entry.hit,
                         terrestrialLogos,
                         bsLogos,
+                        csLogos,
                       ),
                       onTap: () => openDetail(entry),
                     )
@@ -726,6 +733,7 @@ class _OnAirView extends ConsumerWidget {
                         entry.hit,
                         terrestrialLogos,
                         bsLogos,
+                        csLogos,
                       ),
                       onTap: () => openDetail(entry),
                     ),

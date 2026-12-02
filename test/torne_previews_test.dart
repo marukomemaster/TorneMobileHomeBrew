@@ -19,15 +19,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tmhb/app/auto_pick_providers.dart';
 import 'package:tmhb/app/auto_record_providers.dart';
+import 'package:tmhb/app/bs_epg_providers.dart';
+import 'package:tmhb/app/cs_epg_providers.dart';
 import 'package:tmhb/app/providers.dart';
 import 'package:tmhb/app/remote_cast_providers.dart';
 import 'package:tmhb/app/state.dart';
 import 'package:tmhb/core/core.dart';
+import 'package:tmhb/ui/app_shell.dart';
 import 'package:tmhb/ui/auto_record_policy.dart';
 import 'package:tmhb/ui/epg_screen.dart';
 import 'package:tmhb/ui/home_screen.dart';
+import 'package:tmhb/ui/player_subtitle_policy.dart';
 import 'package:tmhb/ui/remote_cast_screen.dart';
 import 'package:tmhb/ui/schedules_screen.dart';
+import 'package:tmhb/ui/settings_screen.dart';
+import 'package:tmhb/ui/startup_screen_policy.dart';
+import 'package:tmhb/ui/subtitle_settings_screen.dart';
 import 'package:tmhb/ui/titles_screen.dart';
 import 'package:tmhb/ui/torne_style_policy.dart';
 
@@ -243,14 +250,71 @@ class _FixedResident extends RemoteCastResidentNotifier {
   bool build() => true;
 }
 
+/// A fixed subtitle-settings state for the settings
+/// preview: the combination the reference app's own
+/// preview shows — captions on by default, medium text,
+/// the thick outline, and a navy background box at 40%.
+class _FixedSubtitleSettings extends SubtitleSettingsNotifier {
+  @override
+  SubtitleSettings build() => const SubtitleSettings(
+    defaultOn: true,
+    backgroundColor: SubtitleBackgroundColor.navy,
+    backgroundOpacity: SubtitleBackgroundOpacity.light,
+  );
+}
+
+/// A fixed startup-screen state for the startup preview:
+/// the recorded-titles choice, so the settings row and
+/// the picker dialog both show a non-default selection.
+class _FixedStartupScreen extends StartupScreenNotifier {
+  @override
+  StartupScreen build() => StartupScreen.titles;
+}
+
 void main() {
   testWidgets('preview: torne home launcher', (tester) async {
     if (!_enabled) return;
-    // Korosuke's sample line: the latest check reserved a
-    // programme just now (the stamp is relative to the
-    // render moment, so the line is the headline candidate
-    // whenever the preview is generated).
+    // Korosuke's sample line: a new programme starting a
+    // few hours from the render moment (the start is
+    // relative to now and rounded to the half hour, so
+    // the premiere line is the headline candidate
+    // whenever the preview is generated). The auto
+    // record log stays empty, so no reservation line
+    // outranks it.
     final now = DateTime.now();
+    final premiereBase = now.add(const Duration(hours: 3));
+    final premiereStart = premiereBase.subtract(
+      Duration(
+        minutes: premiereBase.minute % 30,
+        seconds: premiereBase.second,
+        milliseconds: premiereBase.millisecond,
+        microseconds: premiereBase.microsecond,
+      ),
+    );
+    final guide = EpgGuide(
+      broadcastingType: 2,
+      services: [
+        EpgServiceGuide(
+          channel: Channel(
+            broadcastingType: 2,
+            networkId: 1,
+            transportStreamId: 10,
+            serviceId: 1,
+            serviceType: 1,
+            channelNumber: 11,
+            serviceName: 'NHK総合・札幌',
+          ),
+          events: [
+            EpgEvent(
+              eventId: 1,
+              start: premiereStart,
+              duration: const Duration(minutes: 54),
+              title: '[新]ドラマ「静かな午後」 第1話',
+            ),
+          ],
+        ),
+      ],
+    );
     await _pumpPreview(
       tester,
       const HomeScreen(),
@@ -261,17 +325,16 @@ void main() {
             InMemoryRegistrationStore(const [_reg]),
           ),
           autoRecordLogProvider.overrideWith(
-            () => _FixedAutoRecordLog([
-              AutoRecordLogEntry(
-                at: now,
-                regName: _reg.friendlyName,
-                kind: AutoRecordLogKind.reserved,
-                title: 'ドキュメント72時間',
-                channelName: 'NHK総合1・札幌',
-                start: now.add(const Duration(days: 1)),
-                ruleText: 'キーワード「72時間」',
-              ),
-            ]),
+            () => _FixedAutoRecordLog(const []),
+          ),
+          epgGuideProvider.overrideWith((ref, reg) async => guide),
+          bsEpgGuideProvider.overrideWith(
+            (ref, reg) async =>
+                const EpgGuide(broadcastingType: 3, services: []),
+          ),
+          csEpgGuideProvider.overrideWith(
+            (ref, reg) async =>
+                const EpgGuide(broadcastingType: 4, services: []),
           ),
           schedulesProvider.overrideWith(
             (ref, reg) async => <RecordSchedule>[],
@@ -882,5 +945,179 @@ void main() {
       ),
     );
     await _savePreview(tester, '08_remote_tv_resident.png');
+  });
+
+  testWidgets('preview: subtitle settings', (tester) async {
+    if (!_enabled) return;
+    await _pumpPreview(
+      tester,
+      const SubtitleSettingsScreen(),
+      (child) => ProviderScope(
+        overrides: [
+          torneStyleProvider.overrideWithValue(true),
+          subtitleSettingsProvider.overrideWith(() => _FixedSubtitleSettings()),
+        ],
+        child: child,
+      ),
+    );
+    await _savePreview(tester, '09_subtitle_settings.png');
+  });
+
+  testWidgets('preview: startup screen setting and picker', (tester) async {
+    if (!_enabled) return;
+    await _pumpPreview(
+      tester,
+      Scaffold(
+        appBar: AppBar(title: const Text('設定')),
+        body: ListView(
+          children: const [
+            Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
+              child: Text(
+                'アプリ',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+              ),
+            ),
+            StartupScreenSetting(),
+          ],
+        ),
+      ),
+      (child) => ProviderScope(
+        overrides: [
+          torneStyleProvider.overrideWithValue(true),
+          startupScreenProvider.overrideWith(() => _FixedStartupScreen()),
+        ],
+        child: child,
+      ),
+    );
+    // Open the picker over the row, so the capture shows
+    // both the setting in force and the choices. The
+    // dialog rides the Navigator's overlay, outside the
+    // 'preview-root' boundary _savePreview captures, so
+    // this capture takes the whole app instead.
+    await tester.tap(find.text('起動時に開く画面'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.runAsync(() async {
+      final image = await captureImage(
+        tester.element(find.byType(MaterialApp)),
+      );
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      final dir = Directory(
+        '${Platform.environment['HOME']}/workspace/tmhb-torne-previews',
+      );
+      await dir.create(recursive: true);
+      await File(
+        '${dir.path}/10_startup_screen.png',
+      ).writeAsBytes(data!.buffer.asUint8List());
+    });
+  });
+
+  testWidgets('preview: search tab in the shell', (tester) async {
+    if (!_enabled) return;
+    // A small terrestrial guide so the search tab opens
+    // over a dataset; BS / CS contribute empty guides.
+    final now = DateTime.now().toUtc();
+    final t0 = DateTime.utc(now.year, now.month, now.day, now.hour);
+    EpgEvent event(int id, int offsetMin, int minutes, String title) {
+      return EpgEvent(
+        eventId: id,
+        start: t0.add(Duration(minutes: offsetMin)),
+        duration: Duration(minutes: minutes),
+        title: title,
+        genreLevel1: 3,
+      );
+    }
+
+    final guide = EpgGuide(
+      broadcastingType: 2,
+      services: [
+        EpgServiceGuide(
+          channel: const Channel(
+            broadcastingType: 2,
+            networkId: 1,
+            transportStreamId: 10,
+            serviceId: 1,
+            serviceType: 1,
+            channelNumber: 11,
+            serviceName: 'NHK総合・札幌',
+          ),
+          events: [
+            event(1, -30, 60, 'ニュース・気象情報'),
+            event(2, 30, 54, 'ドラマ「静かな午後」第5話'),
+            event(3, 84, 60, 'ドキュメンタリー「北の大地」'),
+          ],
+        ),
+      ],
+    );
+    await _pumpPreview(
+      tester,
+      const AppShell(),
+      (child) => ProviderScope(
+        overrides: [
+          torneStyleProvider.overrideWithValue(true),
+          registrationStoreProvider.overrideWithValue(
+            InMemoryRegistrationStore(const [_reg]),
+          ),
+          autoRecordLogProvider.overrideWith(
+            () => _FixedAutoRecordLog(const []),
+          ),
+          schedulesProvider.overrideWith(
+            (ref, reg) async => <RecordSchedule>[],
+          ),
+          titlesProvider.overrideWith2(
+            (reg) => _StaticTitlesNotifier(reg, const []),
+          ),
+          deviceInfoProvider.overrideWith(
+            (ref, reg) async =>
+                const DeviceInfo(name: 'nasne2', softwareVersion: '2.60'),
+          ),
+          hddDetailsProvider.overrideWith(
+            (ref, reg) async => const [
+              HddDetail(
+                HddEntry(
+                  id: 0,
+                  internal: true,
+                  mounted: true,
+                  registered: true,
+                ),
+                HddInfo(
+                  id: 0,
+                  internal: true,
+                  format: 'xfs',
+                  name: '',
+                  usedBytes: 5,
+                  freeBytes: 245,
+                  totalBytes: 250,
+                ),
+              ),
+            ],
+          ),
+          epgGuideProvider.overrideWith((ref, reg) async => guide),
+          bsEpgGuideProvider.overrideWith(
+            (ref, reg) async =>
+                const EpgGuide(broadcastingType: 3, services: []),
+          ),
+          csEpgGuideProvider.overrideWith(
+            (ref, reg) async =>
+                const EpgGuide(broadcastingType: 4, services: []),
+          ),
+        ],
+        child: child,
+      ),
+    );
+    // Open the search tab, so the capture shows the
+    // seventh destination selected over the search
+    // screen, the seven-item bar below.
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('検索'),
+      ),
+    );
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await _savePreview(tester, '12_search_tab.png');
   });
 }

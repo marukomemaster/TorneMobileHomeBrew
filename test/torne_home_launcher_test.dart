@@ -244,6 +244,24 @@ void main() {
     expect(bubbleTop, lessThan(tvTop));
   });
 
+  testWidgets('the Korosuke bubble avatar is the bundled face photo', (
+    tester,
+  ) async {
+    await _pumpHome(tester, torne: true);
+
+    // The avatar is the owner-supplied face photo bundled
+    // as an asset (2026-12-02), not the drawn コ disc;
+    // the name label beside the bubble stays.
+    final avatar = find.byWidgetPredicate(
+      (w) =>
+          w is Image &&
+          w.image is AssetImage &&
+          (w.image as AssetImage).assetName == korosukeAvatarAsset,
+    );
+    expect(avatar, findsOneWidget);
+    expect(find.text('コロ助'), findsOneWidget);
+  });
+
   testWidgets('the Korosuke bubble reports the latest check and '
       'a tap cycles to the next line', (tester) async {
     final now = DateTime.now();

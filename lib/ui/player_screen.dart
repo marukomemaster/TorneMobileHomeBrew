@@ -48,14 +48,21 @@
 /// track (measured; see player_track_policy), so the caption
 /// toggle is mpv's subtitle track selection — and because mpv
 /// may auto-select a caption track matching the device
-/// language, the default-off state is forced (sid=no before
+/// language, the toggle's state is forced (sid=no before
 /// open, re-applied when the track list settles) until the
 /// user turns captions on. Dual-audio programmes carry a
 /// second audio track; when two or more audio tracks exist an
-/// audio switcher （主音声 / 副音声） is offered. Both selections
-/// live only in this screen's state and nothing is persisted —
-/// unlike the quality choice, which the detail screens keep
-/// in the saved playback quality.
+/// audio switcher （主音声 / 副音声） is offered. The audio
+/// selection lives only in this screen's state and nothing
+/// is persisted — unlike the quality choice, which the
+/// detail screens keep in the saved playback quality. The
+/// caption toggle started out the same way, default-off on
+/// every open; since the subtitle display settings (owner
+/// request, 2026-12-02; see player_subtitle_policy.dart)
+/// its *initial* state is the viewer's stored default,
+/// snapshotted in [initState] like the other player
+/// settings — toggling during playback still changes
+/// nothing in the store.
 ///
 /// Plan 54 corrections, driven by the owner's build-20 device
 /// log and desktop-mpv measurements on the same streams:
@@ -192,9 +199,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../app/bs_epg_providers.dart';
+import '../app/cs_epg_providers.dart';
 import '../app/mpv_compat.dart';
-import '../app/variant.dart';
 import '../app/providers.dart';
+import '../app/state.dart';
+import '../app/variant.dart';
 import '../core/core.dart';
 import 'player_cache_policy.dart';
 import 'player_chapter_policy.dart';
@@ -202,6 +212,7 @@ import 'player_cm_autoskip_policy.dart';
 import 'player_dialogue_policy.dart';
 import 'player_error_policy.dart';
 import 'player_hwdec_policy.dart';
+import 'player_next_episode_policy.dart';
 import 'player_volume_policy.dart';
 import 'player_record_policy.dart';
 import 'player_record_switch_policy.dart';
@@ -209,11 +220,13 @@ import 'player_resume_policy.dart';
 import 'player_safe_area_policy.dart';
 import 'player_seek_policy.dart';
 import 'player_speed_policy.dart';
+import 'player_subtitle_policy.dart';
 import 'player_teardown_policy.dart';
 import 'player_track_policy.dart';
 import 'player_tv_controls.dart';
 import 'player_tv_controls_policy.dart';
 import 'player_zap_policy.dart';
+import 'torne_style_policy.dart';
 import 'widgets.dart';
 
 /// A channel the viewer can move to from inside the
@@ -227,6 +240,8 @@ class PlayerZapTarget {
   const PlayerZapTarget({
     required this.name,
     required this.start,
+    this.broadcastingType,
+    this.serviceId,
     this.record,
     this.programmeState,
     this.stopProgramme,
@@ -238,6 +253,20 @@ class PlayerZapTarget {
 
   /// Starts this channel's playback session.
   final Future<PlaybackSession> Function() start;
+
+  /// The channel's broadcast identity (user-fork
+  /// addition, 2026-12-02): the programme-guide
+  /// broadcasting type of the band the channel was
+  /// listed under, and the channel's service id in
+  /// it — what the standing channel panel matches the
+  /// unit's channel lists and logo maps on to show the
+  /// channel's number and logo beside its name (see
+  /// [PlayerChannelPanel]). Null where the channel
+  /// carried no broadcast identity: the panel then
+  /// shows the name alone, in the same fixed-width
+  /// column as its resolved neighbours.
+  final int? broadcastingType;
+  final int? serviceId;
 
   /// Records the programme now on air on this channel
   /// (user-fork addition, 2026-11-26): the live side's
@@ -294,11 +323,19 @@ class PlayerRecordTarget {
     this.initialStart,
     this.onResumePosition,
     this.loadChapters,
+    this.broadcastStart,
   });
 
   /// Display name: the recording's title, as the player's
   /// title while it plays.
   final String name;
+
+  /// The broadcast start the unit recorded for this
+  /// title (its scheduled start), or null when the
+  /// listing carries none. Read by the next-episode
+  /// auto-play (see player_next_episode_policy) as the
+  /// date-ordering evidence; nothing else consumes it.
+  final DateTime? broadcastStart;
 
   /// Starts this recording's playback session.
   final Future<PlaybackSession> Function() start;
@@ -319,6 +356,228 @@ class PlayerRecordTarget {
   final Future<List<Duration>> Function()? loadChapters;
 }
 
+/// One zap target's resolved panel display: the
+/// channel number and logo bytes its row leads with,
+/// either of which may be missing (see
+/// [PlayerChannelPanel]).
+typedef PlayerChannelDisplay = ({int? channelNumber, List<int>? logoBytes});
+
+/// The standing channel list of the live player (see
+/// [PlayerScreen.zapTargets]): the band's channels in
+/// a list kept at hand while zapping around — the
+/// right-click / long-press menu is a glance, this is
+/// the list. It stays live on the start error, like
+/// the menu, so a channel whose start failed can be
+/// left from here too.
+///
+/// Each row leads with the channel's logo over its
+/// number, resolved from the unit's channel lists and
+/// logo maps the live list's way (see
+/// _LiveList._resolveChannelDisplay in
+/// live_screen.dart): a target is matched to its
+/// band's channel list on the service id it carries,
+/// and the number shown is that entry's own
+/// channelNumber, in the official three digits. The
+/// panel carries no torne-style gate — the logo and
+/// the number are channel identification, not
+/// decoration, so they show on every platform the
+/// panel does (owner request 2026-12-02, from the
+/// Windows two-pane viewing). A channel that resolves
+/// to no logo shows its number alone, and one that
+/// resolves to neither keeps just its name — in the
+/// same fixed-width column, so every row's name starts
+/// at the same edge and every row keeps its height.
+/// The current channel keeps the tile's selection and
+/// a check beside its number, the mark the classic
+/// icon leading carried. Without a unit to resolve
+/// against ([reg] null) the rows keep that classic
+/// icon leading instead.
+class PlayerChannelPanel extends ConsumerWidget {
+  const PlayerChannelPanel({
+    super.key,
+    required this.reg,
+    required this.targets,
+    required this.currentIndex,
+    required this.enabled,
+    required this.onSelect,
+  });
+
+  /// The unit the targets belong to; null keeps the
+  /// classic icon rows (see the class doc).
+  final RegisteredNasne? reg;
+
+  /// The channels, in the order the live list shows
+  /// them.
+  final List<PlayerZapTarget> targets;
+
+  /// The channel being watched: its row is selected
+  /// and carries the check.
+  final int currentIndex;
+
+  /// Whether a tap moves the viewing (false while a
+  /// zap is in flight, the state the screen holds).
+  final bool enabled;
+
+  /// Moves the viewing to the tapped channel.
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final unit = reg;
+    final displays = unit == null
+        ? const <PlayerChannelDisplay>[]
+        : _resolveDisplays(ref, unit);
+    return ListView.builder(
+      itemCount: targets.length,
+      itemBuilder: (context, i) {
+        final current = i == currentIndex;
+        return ListTile(
+          selected: current,
+          leading: unit == null
+              ? Icon(current ? Icons.check : Icons.live_tv_outlined)
+              : _panelLeading(context, displays[i], current),
+          title: Text(
+            targets[i].name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          onTap: enabled ? () => onSelect(i) : null,
+        );
+      },
+    );
+  }
+
+  /// Resolves each target's number and logo from the
+  /// unit's channel lists and logo maps, the live
+  /// list's way: matched on the service id the target
+  /// carries, the number the channel list's own entry
+  /// carries. A band's lists and logos are only
+  /// watched when a target of the band is actually
+  /// listed. A target with no broadcast identity, or
+  /// one the loaded lists do not carry, resolves to
+  /// an empty display — its row keeps just its name,
+  /// in the same fixed-width column.
+  List<PlayerChannelDisplay> _resolveDisplays(
+    WidgetRef ref,
+    RegisteredNasne reg,
+  ) {
+    bool hasBand(int type) => targets.any((t) => t.broadcastingType == type);
+    final lists = <int, List<Channel>>{};
+    final logoMaps = <int, Map<int, List<int>>>{};
+    if (hasBand(terrestrialBroadcastingType)) {
+      lists[terrestrialBroadcastingType] =
+          ref.watch(channelsProvider(reg)).value ?? const <Channel>[];
+      logoMaps[terrestrialBroadcastingType] =
+          ref.watch(channelLogosProvider(reg)).value ??
+          const <int, List<int>>{};
+    }
+    if (hasBand(bsBroadcastingType)) {
+      lists[bsBroadcastingType] =
+          ref.watch(bsChannelsProvider(reg)).value ?? const <Channel>[];
+      logoMaps[bsBroadcastingType] =
+          ref.watch(bsChannelLogosProvider(reg)).value ??
+          const <int, List<int>>{};
+    }
+    if (hasBand(csBroadcastingType)) {
+      lists[csBroadcastingType] =
+          ref.watch(csChannelsProvider(reg)).value ?? const <Channel>[];
+      logoMaps[csBroadcastingType] =
+          ref.watch(csChannelLogosProvider(reg)).value ??
+          const <int, List<int>>{};
+    }
+    return [
+      for (final target in targets) _displayFor(target, lists, logoMaps),
+    ];
+  }
+
+  /// One target's display out of the loaded [lists]
+  /// and [logoMaps] (see [_resolveDisplays]).
+  PlayerChannelDisplay _displayFor(
+    PlayerZapTarget target,
+    Map<int, List<Channel>> lists,
+    Map<int, Map<int, List<int>>> logoMaps,
+  ) {
+    final type = target.broadcastingType;
+    final serviceId = target.serviceId;
+    if (type == null || serviceId == null) {
+      return (channelNumber: null, logoBytes: null);
+    }
+    Channel? match;
+    for (final c in lists[type] ?? const <Channel>[]) {
+      if (c.serviceId == serviceId) {
+        match = c;
+        break;
+      }
+    }
+    return (
+      channelNumber: match?.channelNumber,
+      logoBytes: logoMaps[type]?[serviceId],
+    );
+  }
+
+  /// The row's leading under a unit (owner request
+  /// 2026-12-02): the station logo over the channel
+  /// number, in a column of one fixed width — the
+  /// live list's torne leading's shape — so the rows'
+  /// names start at the same edge whether the channel
+  /// provides a logo, only a number, or neither. The
+  /// logo slot keeps its height when no logo paints,
+  /// and the number line keeps its height when no
+  /// number resolved (an empty label in the same
+  /// style), for the same reason. The current
+  /// channel's check sits at the number line's left,
+  /// the mark the classic icon leading carried.
+  Widget _panelLeading(
+    BuildContext context,
+    PlayerChannelDisplay display,
+    bool current,
+  ) {
+    final theme = Theme.of(context);
+    final numberStyle = theme.textTheme.titleMedium?.copyWith(
+      fontWeight: FontWeight.w700,
+    );
+    return SizedBox(
+      width: 56,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          SizedBox(
+            height: 24,
+            child: display.logoBytes == null
+                ? null
+                : Image.memory(
+                    Uint8List.fromList(display.logoBytes!),
+                    fit: BoxFit.contain,
+                    filterQuality: FilterQuality.high,
+                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                  ),
+          ),
+          SizedBox(
+            height: 24,
+            child: Stack(
+              children: [
+                Center(
+                  child: Text(
+                    display.channelNumber == null
+                        ? ''
+                        : torneChannelNumberText(display.channelNumber!),
+                    style: numberStyle,
+                  ),
+                ),
+                if (current)
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Icon(Icons.check, size: 14),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class PlayerScreen extends ConsumerStatefulWidget {
   const PlayerScreen({
     super.key,
@@ -330,6 +589,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.loadChapters,
     this.zapTargets,
     this.zapIndex = 0,
+    this.zapReg,
     this.recordTargets,
     this.recordIndex = 0,
   });
@@ -402,6 +662,15 @@ class PlayerScreen extends ConsumerStatefulWidget {
   /// Where [zapTargets] starts: the index of the channel
   /// [session] is playing.
   final int zapIndex;
+
+  /// The unit [zapTargets] belong to (user-fork
+  /// addition, 2026-12-02): the standing channel panel
+  /// resolves each target's logo and number against
+  /// this unit's channel lists and logo maps, the live
+  /// list's way (see [PlayerChannelPanel]). Null — a
+  /// player built without the unit at hand — keeps the
+  /// panel's classic icon rows.
+  final RegisteredNasne? zapReg;
 
   /// The recordings the viewer can move between without
   /// leaving the player (recordings only; user-fork
@@ -513,8 +782,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       if (isRealTrackId(track.id)) track,
   ];
 
-  /// The caption toggle (plan 53). Default off, per the
-  /// owner's spec; kept in this state only, never persisted.
+  /// The caption toggle (plan 53). Its initial state is
+  /// the stored subtitle default ([_subtitleSettings],
+  /// snapshotted in [initState]); toggling here changes
+  /// this state only and is never written back.
   bool _subtitlesOn = false;
 
   /// The playback rate (plan 86, plan 85 item 7): 1.0 is
@@ -552,6 +823,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// change in Settings applies from the next playback.
   bool _cmAutoSkipEnabled = false;
 
+  /// The viewer's subtitle display settings (owner
+  /// request, 2026-12-02): a snapshot of
+  /// subtitleSettingsProvider taken in [initState], the
+  /// same snapshot rule as the other player settings.
+  /// Its default-on seeds [_subtitlesOn]; its style is
+  /// pinned before open in [_open] (see
+  /// player_subtitle_policy.dart).
+  SubtitleSettings _subtitleSettings = const SubtitleSettings();
+
   /// The start of the CM run the viewer seeked into by
   /// hand during this playback: auto skip leaves that
   /// run alone (see player_cm_autoskip_policy). Set
@@ -565,6 +845,35 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// manual seek. Cleared when the position reaches it
   /// or the seek fails.
   Duration? _cmAutoSkipPendingTarget;
+
+  /// Whether next-episode auto-play is on for this
+  /// screen (user-fork addition): a snapshot of
+  /// nextEpisodeAutoPlayProvider taken in [initState],
+  /// the same snapshot rule as the CM auto skip, so a
+  /// change in Settings applies from the next playback.
+  bool _nextEpisodeAutoPlayEnabled = false;
+
+  /// Whether the next-episode card is currently shown
+  /// over the picture: driven by the position reports
+  /// through player_next_episode_policy, and flipped
+  /// only on a change so the position stream does not
+  /// rebuild the screen on every report.
+  bool _nextEpisodeCardShown = false;
+
+  /// Whether the viewer dismissed the next-episode
+  /// card for the title now playing: dismissing the
+  /// card dismisses this title's auto-play with it
+  /// (the card is the auto-play's notice). Per title —
+  /// a switch to another recording resets it, like the
+  /// CM auto skip's per-title state.
+  bool _nextEpisodeDismissed = false;
+
+  /// Whether the completion of the title now playing
+  /// has already been answered with an auto-play
+  /// switch: the completion signal can repeat, and a
+  /// title is switched away from at most once by it.
+  /// Per title, reset on a switch like the rest.
+  bool _nextEpisodeAutoPlayFired = false;
 
   /// How long playback may take to reach the playing state before
   /// the screen gives up with a timeout error (plan 29). Kept
@@ -689,6 +998,34 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     live: widget.live,
     targetCount: widget.recordTargets?.length ?? 0,
   );
+
+  /// The record targets as the next-episode decision
+  /// sees them (see player_next_episode_policy): each
+  /// target's title and broadcast start, in the list's
+  /// order. Empty when this viewing carries no record
+  /// targets (live viewing, a lone title).
+  List<EpisodeCandidate> get _episodeCandidates {
+    final targets = widget.recordTargets;
+    if (targets == null) return const [];
+    return [
+      for (final target in targets)
+        (title: target.name, broadcastStart: target.broadcastStart),
+    ];
+  }
+
+  /// The index of the next episode after the recording
+  /// now playing, or null when there is none — the
+  /// policy's answer over [_episodeCandidates] at the
+  /// standing record index. Read fresh at each use:
+  /// the answer follows a switch on its own, because
+  /// the index it reads has moved.
+  int? get _nextEpisodeIndex {
+    if (!_canSwitchRecords) return null;
+    return nextEpisodeIndex(
+      candidates: _episodeCandidates,
+      currentIndex: _recordIndex,
+    );
+  }
 
   /// The record action of the channel being watched, or
   /// null when this viewing carries none: recordings,
@@ -830,6 +1167,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
     _hwdecMode = ref.read(videoHwdecModeProvider);
     _cmAutoSkipEnabled = ref.read(cmAutoSkipProvider);
+    _nextEpisodeAutoPlayEnabled = ref.read(nextEpisodeAutoPlayProvider);
+    _subtitleSettings = ref.read(subtitleSettingsProvider);
+    _subtitlesOn = _subtitleSettings.defaultOn;
     _videoController = videoControllerHardwareAcceleration(_hwdecMode)
         ? VideoController(_player)
         : VideoController(
@@ -889,6 +1229,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _player.stream.completed.listen((completed) {
         _diag(DiagCategory.playback, 'player: completed=$completed');
         _completed = completed;
+        if (completed) _maybeAutoPlayNextEpisode();
       }),
     );
     _subscriptions.add(
@@ -896,6 +1237,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         final previous = _lastPosition;
         _lastPosition = position;
         _maybeCmAutoSkip(position, previous);
+        _maybeUpdateNextEpisodeCard(position);
       }),
     );
     _subscriptions.add(
@@ -1593,6 +1935,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _chapters = const [];
     _cmSuppressedRunStart = null;
     _cmAutoSkipPendingTarget = null;
+    _nextEpisodeDismissed = false;
+    _nextEpisodeCardShown = false;
+    _nextEpisodeAutoPlayFired = false;
     setState(() {
       _recordIndex = index;
       _interrupted = false;
@@ -1874,6 +2219,72 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
   }
 
+  /// Next-episode card (user-fork addition): on each
+  /// position report, ask player_next_episode_policy
+  /// whether the card shows for the title now playing
+  /// and flip [_nextEpisodeCardShown] only on a change.
+  /// Position-based only, like the policy says: a seek
+  /// into the lead-in window shows the card, a seek
+  /// back out hides it, and nothing here ever starts
+  /// the next episode — that is the completion's job
+  /// (see _maybeAutoPlayNextEpisode).
+  void _maybeUpdateNextEpisodeCard(Duration position) {
+    final show = nextEpisodeCardShouldShow(
+      enabled: _nextEpisodeAutoPlayEnabled,
+      live: widget.live,
+      playing: _playingNow,
+      completed: _completed,
+      dismissed: _nextEpisodeDismissed,
+      hasNext: _nextEpisodeIndex != null,
+      position: position,
+      duration: _player.state.duration,
+    );
+    if (show == _nextEpisodeCardShown || !mounted) return;
+    setState(() => _nextEpisodeCardShown = show);
+  }
+
+  /// Next-episode auto-play (user-fork addition): the
+  /// completion signal has landed for the title now
+  /// playing — ask player_next_episode_policy whether
+  /// the switch runs, and run it through the standing
+  /// in-place switch ([_switchToRecord]), so the new
+  /// title opens on its own terms (its resume point,
+  /// its quality, its chapters) exactly as a switch
+  /// from the recorded list does. A manual stop or a
+  /// close never reaches here: leaving tears the
+  /// player down without a completion, and this
+  /// decision is only ever asked on the signal itself.
+  void _maybeAutoPlayNextEpisode() {
+    if (_nextEpisodeAutoPlayFired || !mounted) return;
+    final next = _nextEpisodeIndex;
+    final run = nextEpisodeAutoPlayShouldRun(
+      enabled: _nextEpisodeAutoPlayEnabled,
+      live: widget.live,
+      dismissed: _nextEpisodeDismissed,
+      hasNext: next != null,
+      switchInFlight: _zapping || _opening,
+    );
+    if (!run) return;
+    _nextEpisodeAutoPlayFired = true;
+    _diag(
+      DiagCategory.playback,
+      'player: next-episode auto-play to ${widget.recordTargets![next!].name} '
+      '(index $next of ${widget.recordTargets!.length})',
+    );
+    unawaited(_switchToRecord(next!));
+  }
+
+  /// Dismisses the next-episode card for the title now
+  /// playing: the card goes away and this title's
+  /// auto-play goes with it (see
+  /// [_nextEpisodeDismissed]).
+  void _dismissNextEpisodeCard() {
+    setState(() {
+      _nextEpisodeDismissed = true;
+      _nextEpisodeCardShown = false;
+    });
+  }
+
   /// Pokes the mpv event loop once the player's handle
   /// exists (plan 139; see app/mpv_compat.dart). The kick is
   /// a backstop beside the synchronous init — its delivery
@@ -1960,13 +2371,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           'player: mpv network-timeout set to '
           '${mpvNetworkTimeoutSeconds}s',
         );
-        // Captions default to off (plan 53): pin the subtitle
+        // Captions follow the toggle (plan 53): pin the subtitle
         // selection to "no track" before the stream opens, so
         // mpv's auto-selection never gets a say. The tracks
-        // listener re-applies the resolution once the demuxer's
+        // listener applies the toggle's state — seeded from
+        // the stored subtitle default (see
+        // player_subtitle_policy.dart) — once the demuxer's
         // track list settles.
         await platform.setProperty('sid', 'no');
-        _diag(DiagCategory.playback, 'player: mpv sid pinned to no (default)');
+        _diag(
+          DiagCategory.playback,
+          'player: mpv sid pinned to no before open '
+          '(captions default: ${_subtitlesOn ? 'on' : 'off'})',
+        );
         // The viewer's decode mode (plan 139; see
         // player_hwdec_policy.dart): auto sets nothing and
         // keeps mpv's defaults exactly as they were; the
@@ -2048,6 +2465,35 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           case DialogueFilterApplication.notRequested:
             _diag(DiagCategory.playback, 'player: dialogue enhance off');
         }
+        // The viewer's subtitle style (see
+        // player_subtitle_policy.dart): the text size,
+        // outline and background box the settings store,
+        // pinned before open as sub-* properties. The
+        // default settings produce an empty map and write
+        // nothing, so an untouched start is unchanged.
+        // The writes go through the policy's guarded
+        // apply, one guard per property, for the same
+        // reason as the dialogue filter above: a style
+        // request must never be able to fail a start. A
+        // rejection is logged here and the open continues
+        // without that property. Whether the outline and
+        // background survive the captions' own ASS styles
+        // is unverified on a real device (the policy file
+        // carries the reasoning); sub-scale is the one
+        // property mpv documents as scaling ASS too.
+        final subtitleProperties = mpvSubtitleStyleProperties(
+          _subtitleSettings,
+        );
+        final subtitleApplication = await applySubtitleStyleProperties(
+          properties: subtitleProperties,
+          setProperty: (name, value) => platform.setProperty(name, value),
+        );
+        _diag(
+          DiagCategory.playback,
+          'player: subtitle style: '
+          '${subtitleApplication.applied.isEmpty ? 'nothing to apply (defaults)' : 'applied ${[for (final name in subtitleApplication.applied) '$name=${subtitleProperties[name]}'].join(', ')}'}'
+          '${subtitleApplication.rejected.isEmpty ? '' : '; rejected ${subtitleApplication.rejected.join(', ')} (continuing without them)'}',
+        );
         // mpv's cache follows the playback kind (plans 54
         // and 80; see player_cache_policy). Live keeps it
         // off: with the demuxer cache on, an audio track
@@ -2748,6 +3194,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   ),
                 ),
                 if (_interrupted) _buildInterruptionBanner(),
+                if (_nextEpisodeCardShown && !_interrupted)
+                  _buildNextEpisodeCard(),
               ],
             ),
     );
@@ -2794,26 +3242,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// targets, the same current-channel mark and the
   /// same [_zapTo] as the right-click / long-press
   /// menu — the menu is a glance, this is the list
-  /// kept at hand while zapping around. It stays live
-  /// on the start error, like the menu, so a channel
-  /// whose start failed can be left from here too.
+  /// kept at hand while zapping around (see
+  /// [PlayerChannelPanel] for the rows themselves).
   Widget _buildChannelPanel() {
-    final targets = widget.zapTargets!;
-    return ListView.builder(
-      itemCount: targets.length,
-      itemBuilder: (context, i) {
-        final current = i == _zapIndex;
-        return ListTile(
-          selected: current,
-          leading: Icon(current ? Icons.check : Icons.live_tv_outlined),
-          title: Text(
-            targets[i].name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          onTap: _zapping ? null : () => _zapTo(i),
-        );
-      },
+    return PlayerChannelPanel(
+      reg: widget.zapReg,
+      targets: widget.zapTargets!,
+      currentIndex: _zapIndex,
+      enabled: !_zapping,
+      onSelect: _zapTo,
     );
   }
 
@@ -2902,6 +3339,69 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               tooltip: '閉じる',
               icon: const Icon(Icons.close, color: Colors.white),
               onPressed: () => setState(() => _interrupted = false),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The next-episode card (user-fork addition): shown
+  /// over the picture in the last seconds of a
+  /// recording whose next episode is among the
+  /// recordings (see player_next_episode_policy). It
+  /// names the episode that starts when this one
+  /// completes; closing it calls this title's
+  /// auto-play off (see _dismissNextEpisodeCard). It
+  /// floats above the controls' bottom bar rather
+  /// than taking the interruption banner's full-width
+  /// strip: it is an announcement, not a state the
+  /// viewer must answer, and the picture's last
+  /// seconds stay mostly visible under it.
+  Widget _buildNextEpisodeCard() {
+    final next = _nextEpisodeIndex;
+    if (next == null) return const SizedBox.shrink();
+    return Positioned(
+      right: 16,
+      bottom: 96,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 320),
+        decoration: BoxDecoration(
+          color: Colors.black87,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.skip_next, color: Colors.white, size: 20),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    '次話',
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  Text(
+                    widget.recordTargets![next].name,
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              tooltip: '閉じる',
+              icon: const Icon(Icons.close, color: Colors.white, size: 20),
+              onPressed: _dismissNextEpisodeCard,
             ),
           ],
         ),

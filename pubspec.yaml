@@ -34,6 +34,10 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    # Korosuke's face for the home speech bubble's avatar
+    # (owner-supplied photo, 2026-12-02).
+    - assets/images/korosuke_avatar.png
 
 # App icon generation (dart run flutter_launcher_icons).
 # Source art: assets/icon/app_icon_source.webp; the 1024 PNG is the

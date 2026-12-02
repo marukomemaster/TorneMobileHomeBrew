@@ -13,6 +13,8 @@ import 'package:http/http.dart' as http;
 import '../core/core.dart';
 import '../ui/epg_zoom_policy.dart';
 import '../ui/player_hwdec_policy.dart';
+import '../ui/player_subtitle_policy.dart';
+import '../ui/startup_screen_policy.dart';
 import '../ui/player_volume_policy.dart';
 import 'ake_socket.dart';
 import 'credential_downloads.dart';
@@ -197,6 +199,41 @@ class CmAutoSkipNotifier extends Notifier<bool> {
 final cmAutoSkipProvider = NotifierProvider<CmAutoSkipNotifier, bool>(
   CmAutoSkipNotifier.new,
 );
+
+/// Next-episode auto-play for recorded playback
+/// (user-fork addition): when a recording ends and the
+/// next episode of the same series is among the
+/// recordings, the player shows it 15 seconds before
+/// the end and starts it on completion (see
+/// ui/player_next_episode_policy.dart for how the next
+/// episode is read from the titles). On unless the
+/// viewer turns it off — the default of the app this
+/// answers — and persisted in the key-value store. The
+/// player screen snapshots the value as it opens, so a
+/// change applies from the next playback.
+class NextEpisodeAutoPlayNotifier extends Notifier<bool> {
+  static const _key = 'next_episode_autoplay_enabled';
+
+  @override
+  bool build() {
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final value = await store.read(_key);
+      if (value == 'false' && state) state = false;
+    });
+    return true;
+  }
+
+  Future<void> set(bool value) async {
+    state = value;
+    await ref.read(keyValueStoreProvider).write(_key, value ? 'true' : 'false');
+  }
+}
+
+final nextEpisodeAutoPlayProvider =
+    NotifierProvider<NextEpisodeAutoPlayNotifier, bool>(
+      NextEpisodeAutoPlayNotifier.new,
+    );
 
 /// Programme-guide genres the viewer does not watch
 /// (Discord request, 2026-11-21): events of these genres
@@ -482,10 +519,7 @@ class EpgZoomNotifier extends Notifier<EpgZoomSetting> {
       if (value == null) return;
       state = EpgZoomSetting(scale: decodeEpgZoomScale(value), isStored: true);
     });
-    return const EpgZoomSetting(
-      scale: epgDefaultZoomScale,
-      isStored: false,
-    );
+    return const EpgZoomSetting(scale: epgDefaultZoomScale, isStored: false);
   }
 
   Future<void> set(double scale) async {
@@ -563,10 +597,9 @@ class VolumeBoostNotifier extends Notifier<VolumeBoost> {
   }
 }
 
-final volumeBoostProvider =
-    NotifierProvider<VolumeBoostNotifier, VolumeBoost>(
-      VolumeBoostNotifier.new,
-    );
+final volumeBoostProvider = NotifierProvider<VolumeBoostNotifier, VolumeBoost>(
+  VolumeBoostNotifier.new,
+);
 
 /// The viewer's dialogue enhancement (see
 /// ui/player_dialogue_policy.dart for the filter and the
@@ -596,9 +629,127 @@ class DialogueEnhanceNotifier extends Notifier<bool> {
   }
 }
 
-final dialogueEnhanceProvider =
-    NotifierProvider<DialogueEnhanceNotifier, bool>(
-      DialogueEnhanceNotifier.new,
+final dialogueEnhanceProvider = NotifierProvider<DialogueEnhanceNotifier, bool>(
+  DialogueEnhanceNotifier.new,
+);
+
+/// The viewer's subtitle display settings (see
+/// ui/player_subtitle_policy.dart for the choices, the
+/// mpv property mapping, and the unverified surface).
+/// One key per field, so a field this build does not
+/// know falls back on its own (the parse functions in
+/// the policy) and never sinks the rest. Nothing stored
+/// reads as the defaults — captions start off and every
+/// style value equals mpv's own default — which leaves
+/// playback exactly as it was before this setting
+/// existed. The player screen snapshots the value as it
+/// opens, so a change applies from the next playback.
+class SubtitleSettingsNotifier extends Notifier<SubtitleSettings> {
+  static const _defaultOnKey = 'subtitle_default_on';
+  static const _textSizeKey = 'subtitle_text_size';
+  static const _outlineKey = 'subtitle_outline';
+  static const _backgroundColorKey = 'subtitle_background_color';
+  static const _backgroundOpacityKey = 'subtitle_background_opacity';
+
+  @override
+  SubtitleSettings build() {
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      state = SubtitleSettings(
+        defaultOn: await store.read(_defaultOnKey) == 'true',
+        textSize: parseSubtitleTextSize(await store.read(_textSizeKey)),
+        outline: parseSubtitleOutline(await store.read(_outlineKey)),
+        backgroundColor: parseSubtitleBackgroundColor(
+          await store.read(_backgroundColorKey),
+        ),
+        backgroundOpacity: parseSubtitleBackgroundOpacity(
+          await store.read(_backgroundOpacityKey),
+        ),
+      );
+    });
+    return const SubtitleSettings();
+  }
+
+  Future<void> setDefaultOn(bool value) async {
+    state = state.copyWith(defaultOn: value);
+    await ref
+        .read(keyValueStoreProvider)
+        .write(_defaultOnKey, value ? 'true' : 'false');
+  }
+
+  Future<void> setTextSize(SubtitleTextSize size) async {
+    state = state.copyWith(textSize: size);
+    await ref.read(keyValueStoreProvider).write(_textSizeKey, size.name);
+  }
+
+  Future<void> setOutline(SubtitleOutline outline) async {
+    state = state.copyWith(outline: outline);
+    await ref.read(keyValueStoreProvider).write(_outlineKey, outline.name);
+  }
+
+  Future<void> setBackgroundColor(SubtitleBackgroundColor color) async {
+    state = state.copyWith(backgroundColor: color);
+    await ref
+        .read(keyValueStoreProvider)
+        .write(_backgroundColorKey, color.name);
+  }
+
+  Future<void> setBackgroundOpacity(SubtitleBackgroundOpacity opacity) async {
+    state = state.copyWith(backgroundOpacity: opacity);
+    await ref
+        .read(keyValueStoreProvider)
+        .write(_backgroundOpacityKey, opacity.name);
+  }
+
+  /// Back to the defaults, every field stored — the
+  /// settings screen's "初期設定に戻す".
+  Future<void> reset() async {
+    const defaults = SubtitleSettings();
+    state = defaults;
+    final store = ref.read(keyValueStoreProvider);
+    await store.write(_defaultOnKey, defaults.defaultOn ? 'true' : 'false');
+    await store.write(_textSizeKey, defaults.textSize.name);
+    await store.write(_outlineKey, defaults.outline.name);
+    await store.write(_backgroundColorKey, defaults.backgroundColor.name);
+    await store.write(_backgroundOpacityKey, defaults.backgroundOpacity.name);
+  }
+}
+
+final subtitleSettingsProvider =
+    NotifierProvider<SubtitleSettingsNotifier, SubtitleSettings>(
+      SubtitleSettingsNotifier.new,
+    );
+
+/// The viewer's startup screen choice (see
+/// ui/startup_screen_policy.dart for the choices, the
+/// stored form, and how the choice reaches the shell's
+/// first tab). Nothing stored reads as the home tab —
+/// the start this app has always had. This notifier is
+/// the settings screen's view of the choice; the tab
+/// notifier (app/state.dart) reads the same key once at
+/// startup, and a change here applies from the next
+/// launch, never to the tab currently on screen.
+class StartupScreenNotifier extends Notifier<StartupScreen> {
+  @override
+  StartupScreen build() {
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      state = parseStartupScreen(await store.read(startupScreenStorageKey));
+    });
+    return StartupScreen.home;
+  }
+
+  Future<void> select(StartupScreen screen) async {
+    state = screen;
+    await ref
+        .read(keyValueStoreProvider)
+        .write(startupScreenStorageKey, screen.name);
+  }
+}
+
+final startupScreenProvider =
+    NotifierProvider<StartupScreenNotifier, StartupScreen>(
+      StartupScreenNotifier.new,
     );
 
 /// The app store directory (file stores and the debug log

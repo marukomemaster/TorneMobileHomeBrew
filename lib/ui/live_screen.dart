@@ -45,9 +45,17 @@
 /// and 録画 reserves the programme now on air through
 /// the same drive the live player's record action uses,
 /// reported in its wording.
+///
+/// Under the torne style the rows carry the station logo
+/// over the channel number at their left edge (owner
+/// request 2026-12-02, the official live list's shape),
+/// resolved from the channel lists the recorded rows'
+/// way; CS, whose logos are not fetched, shows its
+/// number alone in the same fixed-width column.
 library;
 
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -69,6 +77,7 @@ import 'player_record_policy.dart';
 import 'player_screen.dart';
 import 'remote_cast_screen.dart';
 import 'schedules_screen.dart' show twoPaneBreakpoint;
+import 'torne_style_policy.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
@@ -208,6 +217,12 @@ String liveBandTabLabel(LiveBand band) => switch (liveBandKind(band)) {
   LiveBandKind.other => band.title,
 };
 
+/// One live channel's torne-style identity display: the
+/// channel number and station logo the channel lists
+/// provide for it (see _LiveList._resolveChannelDisplay).
+/// Either half is null when the lists did not provide it.
+typedef LiveChannelDisplay = ({int? channelNumber, List<int>? logoBytes});
+
 class _LiveList extends ConsumerWidget {
   const _LiveList({
     required this.reg,
@@ -249,6 +264,14 @@ class _LiveList extends ConsumerWidget {
       if (channels.isEmpty) {
         return const Center(child: Text('視聴可能なチャンネルがありません'));
       }
+      // The torne-style rows' channel display (number +
+      // logo), resolved from the channel lists the
+      // recorded rows' way; the classic rows never read
+      // it, so the lists are only watched under the style.
+      final torne = ref.watch(torneStyleProvider);
+      final channelDisplay = torne
+          ? _resolveChannelDisplay(ref, channels)
+          : const <String, LiveChannelDisplay>{};
       // One tab per band that actually offers a channel; the
       // selected band survives refreshes by container id and
       // falls back to the first tab when it is gone. Ahead of
@@ -289,6 +312,8 @@ class _LiveList extends ConsumerWidget {
                 _LiveChannelRow(
                   reg: reg,
                   channel: channel,
+                  torne: torne,
+                  channelDisplay: channelDisplay[channel.id],
                   selected: channel.id == selectedId,
                   twoPane: twoPane,
                   pinnedChannels: pinnedChannels,
@@ -367,6 +392,77 @@ class _LiveList extends ConsumerWidget {
     }, onRetry: () => ref.invalidate(liveChannelsProvider(reg)));
   }
 
+  /// Resolves the torne rows' per-channel display
+  /// (number + logo) from the channel lists and logo
+  /// maps, the recorded titles' way (see
+  /// titles_screen.dart): a live channel is matched to
+  /// its band's channel list on the service id — the
+  /// DIDL id's identity space is the channel list's —
+  /// and the number shown is that entry's own
+  /// channelNumber, so a channel reads as the same
+  /// number here as on the recorded and reservation
+  /// rows. The BS / CS lists are only watched when a
+  /// channel of the band is actually listed, and every
+  /// band's logos come from the unit the same way (CS
+  /// measured 2026-12-02, see cs_epg_providers.dart).
+  /// A channel the loaded lists do
+  /// not carry gets an empty display — its row keeps
+  /// just its texts, in the same fixed-width column.
+  Map<String, LiveChannelDisplay> _resolveChannelDisplay(
+    WidgetRef ref,
+    List<LiveChannel> channels,
+  ) {
+    bool hasBand(int type) =>
+        channels.any((c) => _liveBroadcastingType(c) == type);
+    final terrestrial =
+        ref.watch(channelsProvider(reg)).value ?? const <Channel>[];
+    final needsBs = hasBand(bsBroadcastingType);
+    final bs = needsBs
+        ? (ref.watch(bsChannelsProvider(reg)).value ?? const <Channel>[])
+        : const <Channel>[];
+    final needsCs = hasBand(csBroadcastingType);
+    final cs = needsCs
+        ? (ref.watch(csChannelsProvider(reg)).value ?? const <Channel>[])
+        : const <Channel>[];
+    final terrestrialLogos =
+        ref.watch(channelLogosProvider(reg)).value ?? const <int, List<int>>{};
+    final bsLogos = needsBs
+        ? (ref.watch(bsChannelLogosProvider(reg)).value ??
+              const <int, List<int>>{})
+        : const <int, List<int>>{};
+    final csLogos = needsCs
+        ? (ref.watch(csChannelLogosProvider(reg)).value ??
+              const <int, List<int>>{})
+        : const <int, List<int>>{};
+    final lists = <int, List<Channel>>{
+      terrestrialBroadcastingType: terrestrial,
+      bsBroadcastingType: bs,
+      csBroadcastingType: cs,
+    };
+    final logoMaps = <int, Map<int, List<int>>>{
+      terrestrialBroadcastingType: terrestrialLogos,
+      bsBroadcastingType: bsLogos,
+      csBroadcastingType: csLogos,
+    };
+    final out = <String, LiveChannelDisplay>{};
+    for (final channel in channels) {
+      final type = _liveBroadcastingType(channel);
+      final serviceId = channel.serviceId;
+      if (type == null || serviceId == null) continue;
+      Channel? match;
+      for (final c in lists[type]!) {
+        if (c.serviceId == serviceId) {
+          match = c;
+          break;
+        }
+      }
+      out[channel.id] = (
+        channelNumber: match?.channelNumber,
+        logoBytes: logoMaps[type]![serviceId],
+      );
+    }
+    return out;
+  }
 }
 
 /// One channel row of the live list: the channel name and
@@ -383,6 +479,8 @@ class _LiveChannelRow extends ConsumerStatefulWidget {
   const _LiveChannelRow({
     required this.reg,
     required this.channel,
+    required this.torne,
+    required this.channelDisplay,
     required this.selected,
     required this.twoPane,
     required this.pinnedChannels,
@@ -393,6 +491,16 @@ class _LiveChannelRow extends ConsumerStatefulWidget {
 
   final RegisteredNasne reg;
   final LiveChannel channel;
+
+  /// Whether the torne style is in force: the row then
+  /// leads with the channel's logo and number instead of
+  /// the classic icon (see _torneLeading).
+  final bool torne;
+
+  /// The channel's resolved number and logo under the
+  /// torne style; null off the style, or when the
+  /// channel carried no broadcast identity to resolve.
+  final LiveChannelDisplay? channelDisplay;
   final bool selected;
   final bool twoPane;
   final Set<String> pinnedChannels;
@@ -570,6 +678,45 @@ class _LiveChannelRowState extends ConsumerState<_LiveChannelRow> {
     );
   }
 
+  /// The torne-style leading (owner request 2026-12-02,
+  /// the official live list's shape): the station logo
+  /// over the channel number, in a column of one fixed
+  /// width, so the rows' texts start at the same edge
+  /// whether the band provides a logo (terrestrial / BS)
+  /// or only a number (CS, whose logos are not fetched),
+  /// and whether the number resolved at all. The logo
+  /// slot keeps its height when no logo paints, for the
+  /// same reason.
+  Widget _torneLeading(BuildContext context) {
+    final display = widget.channelDisplay;
+    return SizedBox(
+      width: 56,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          SizedBox(
+            height: 24,
+            child: display?.logoBytes == null
+                ? null
+                : Image.memory(
+                    Uint8List.fromList(display!.logoBytes!),
+                    fit: BoxFit.contain,
+                    filterQuality: FilterQuality.high,
+                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                  ),
+          ),
+          if (display?.channelNumber != null)
+            Text(
+              torneChannelNumberText(display!.channelNumber!),
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final channel = widget.channel;
@@ -596,7 +743,9 @@ class _LiveChannelRowState extends ConsumerState<_LiveChannelRow> {
           vertical: 4,
         ),
         visualDensity: VisualDensity.compact,
-        leading: const Icon(Icons.live_tv_outlined),
+        leading: widget.torne
+            ? _torneLeading(context)
+            : const Icon(Icons.live_tv_outlined),
         title: Text(channel.channelName ?? channel.programTitle),
         subtitle: Text(
           _channelSubtitle(channel),
@@ -811,6 +960,7 @@ Future<void> startLiveChannelViewing({
         live: true,
         zapTargets: zap?.targets,
         zapIndex: zap?.index ?? 0,
+        zapReg: reg,
       );
     },
     unsupportedSubject: 'TV視聴',
@@ -824,7 +974,9 @@ Future<void> startLiveChannelViewing({
 /// in the order the live list shows them — the
 /// subchannel setting applied, as the list applies it —
 /// each with the start the viewing runs, at [useMobile]'s
-/// quality, and the index of [channel] among them. Null
+/// quality, its broadcast identity for the player's
+/// channel panel (logo and number, owner request
+/// 2026-12-02), and the index of [channel] among them. Null
 /// when the channel list is not at hand (its fetch has
 /// not landed) or the band offers no second playable
 /// channel: the player then keeps its plain title and
@@ -864,6 +1016,8 @@ Future<void> startLiveChannelViewing({
         PlayerZapTarget(
           name: c.channelName ?? c.programTitle,
           start: () => engine.startLivePlayback(c, res),
+          broadcastingType: _liveBroadcastingType(c),
+          serviceId: c.serviceId,
           record: actions?.record,
           programmeState: actions?.programmeState,
           stopProgramme: actions?.stopProgramme,

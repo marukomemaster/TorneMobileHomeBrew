@@ -326,6 +326,9 @@ void main() {
             channelLogosProvider.overrideWith(
               (ref, r) async => const <int, List<int>>{},
             ),
+            csChannelLogosProvider.overrideWith(
+              (ref, r) async => const <int, List<int>>{},
+            ),
           ],
           child: const MaterialApp(home: EpgScreen()),
         ),

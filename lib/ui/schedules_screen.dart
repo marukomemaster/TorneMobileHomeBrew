@@ -163,16 +163,19 @@ Channel? _channelFor(List<Channel> channels, ScheduleChannel sc) {
 }
 
 /// The station logo bytes for a reservation's channel, from
-/// the band's logo map. CS has no logo provider (unmeasured),
-/// so a CS reservation's row leads with its number instead.
+/// the band's logo map. Every band's logos come from the
+/// unit the same way (CS measured 2026-12-02, see
+/// cs_epg_providers.dart); a band whose map has no logo
+/// for the channel leaves the row leading with its number.
 List<int>? _logoFor(
   ScheduleChannel sc,
   Map<int, List<int>> terrestrialLogos,
   Map<int, List<int>> bsLogos,
+  Map<int, List<int>> csLogos,
 ) {
   return switch (sc.broadcastingType) {
     bsBroadcastingType => bsLogos[sc.serviceId],
-    csBroadcastingType => null,
+    csBroadcastingType => csLogos[sc.serviceId],
     _ => terrestrialLogos[sc.serviceId],
   };
 }
@@ -331,8 +334,8 @@ class _ScheduleList extends ConsumerWidget {
         : const <Channel>[];
     final channels = [...terrestrial, ...bs, ...cs];
     // The torne-style rows (torne_style_policy.dart) also
-    // read the station logos: terrestrial and BS have them,
-    // CS has none (unmeasured).
+    // read the station logos: every band's come from the
+    // unit the same way (CS measured 2026-12-02).
     final torne = ref.watch(torneStyleProvider);
     final terrestrialLogos = torne
         ? (ref.watch(channelLogosProvider(reg)).value ??
@@ -340,6 +343,10 @@ class _ScheduleList extends ConsumerWidget {
         : const <int, List<int>>{};
     final bsLogos = torne && needsBs
         ? (ref.watch(bsChannelLogosProvider(reg)).value ??
+              const <int, List<int>>{})
+        : const <int, List<int>>{};
+    final csLogos = torne && needsCs
+        ? (ref.watch(csChannelLogosProvider(reg)).value ??
               const <int, List<int>>{})
         : const <int, List<int>>{};
     final section = asyncSection(schedules, (list) {
@@ -388,6 +395,7 @@ class _ScheduleList extends ConsumerWidget {
                           s.channel,
                           terrestrialLogos,
                           bsLogos,
+                          csLogos,
                         ),
                       )
                     : const Icon(Icons.event_note_outlined),

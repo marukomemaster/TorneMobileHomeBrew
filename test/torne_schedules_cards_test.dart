@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:tmhb/app/cs_epg_providers.dart';
 import 'package:tmhb/app/providers.dart';
 import 'package:tmhb/app/state.dart';
 import 'package:tmhb/core/core.dart';
@@ -246,5 +247,76 @@ void main() {
     ];
     expect(heights[1], heights[0], reason: 'short title: $heights');
     expect(heights[2], heights[0], reason: 'priority mark: $heights');
+  });
+
+  testWidgets('a CS reservation row leads with its logo and number', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final csSchedule = RecordSchedule(
+      id: 'cs1',
+      start: DateTime.parse('2026-12-05T19:00:00+09:00'),
+      durationSeconds: 3600,
+      conditionId: '1',
+      channel: const ScheduleChannel(
+        broadcastingType: csBroadcastingType,
+        channelType: 0,
+        serviceId: 300,
+      ),
+      desiredQualityMode: 100,
+      desiredMatchingId: '0x0,0x0,0x0,0x0',
+      reservationCreatorId: '2000',
+      priorityFlag: 0,
+      recordDestinationId: 'HDD',
+      title: 'CSテスト予約',
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          torneStyleProvider.overrideWithValue(true),
+          registrationStoreProvider.overrideWithValue(
+            InMemoryRegistrationStore(const [_reg]),
+          ),
+          schedulesProvider.overrideWith((ref, reg) async => [csSchedule]),
+          channelsProvider.overrideWith((ref, reg) async => const []),
+          csChannelsProvider.overrideWith(
+            (ref, reg) async => const [
+              Channel(
+                broadcastingType: csBroadcastingType,
+                networkId: 6,
+                transportStreamId: 1,
+                serviceId: 300,
+                serviceType: 1,
+                channelNumber: 218,
+                serviceName: 'CSテスト局',
+              ),
+            ],
+          ),
+          csChannelLogosProvider.overrideWith(
+            (ref, reg) async => {300: _png},
+          ),
+          deviceServicesProvider.overrideWith(
+            (ref, reg) => DeviceServices(
+              deviceInfo: _StubDeviceInfo(),
+              settings: _StubSettings(),
+              schedules: _RecordingSchedules(),
+              titles: _StubTitles(),
+              metadata: _StubMetadata(),
+              live: _StubLive(),
+              playback: const UnsupportedPlaybackEngine(),
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: SchedulesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // The CS logo the unit serves (measured 2026-12-02)
+    // leads the row, with the channel list's number.
+    expect(find.byType(Image), findsWidgets);
+    expect(find.text('218 CSテスト予約'), findsOneWidget);
   });
 }

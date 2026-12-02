@@ -1,6 +1,7 @@
-/// The app shell (plan 5.6 / 12.7): six destinations — home /
+/// The app shell (plan 5.6 / 12.7): seven destinations — home /
 /// status, live viewing (plan 39), schedules, recorded titles,
-/// programme guide, settings — with the navigation form switching
+/// programme guide, programme search (owner request
+/// 2026-12-02), settings — with the navigation form switching
 /// by width: a bottom navigation bar on phones, a side rail on
 /// tablets and wider layouts.
 library;
@@ -12,12 +13,14 @@ import '../app/auto_record_providers.dart';
 import '../app/state.dart';
 import '../app/variant.dart';
 import 'epg_screen.dart';
+import 'epg_search_screen.dart';
 import 'home_screen.dart';
 import 'live_screen.dart';
 import 'remote_cast_receiver_host.dart';
 import 'schedules_screen.dart';
 import 'settings_screen.dart';
 import 'titles_screen.dart';
+import 'widgets.dart';
 
 /// Width at or above which the shell uses a navigation rail.
 const double railBreakpoint = 720;
@@ -54,6 +57,7 @@ class AppShell extends ConsumerWidget {
       selectedIcon: Icons.view_week,
       label: '番組表',
     ),
+    (icon: Icons.search_outlined, selectedIcon: Icons.search, label: '検索'),
     (icon: Icons.settings_outlined, selectedIcon: Icons.settings, label: '設定'),
   ];
 
@@ -70,6 +74,7 @@ class AppShell extends ConsumerWidget {
       SchedulesScreen(),
       TitlesScreen(),
       EpgScreen(),
+      SearchTabScreen(),
       SettingsScreen(),
     ];
     void select(int index) => ref.read(tabIndexProvider.notifier).select(index);
@@ -132,5 +137,67 @@ class AppShell extends ConsumerWidget {
       return RemoteCastReceiverHost(child: shell);
     }
     return shell;
+  }
+}
+
+/// The programme search tab's host (owner request
+/// 2026-12-02): the shell's search destination wraps
+/// [EpgSearchScreen], the same screen the guide's search
+/// action and the home launcher's SEARCH button push as a
+/// route. The search screen itself is unchanged — same
+/// search, same result rows, same menus.
+///
+/// Two host concerns the pushed route never had:
+///
+/// - The screen needs the selected device. With none
+///   registered the host shows the same register-first
+///   guidance as the other tabs, under the search screen's
+///   own title.
+/// - The screen's keyword field autofocuses. Every other
+///   tab's screen is built from the start inside the
+///   shell's IndexedStack, but building this one from the
+///   start would let its field take focus — and raise the
+///   keyboard — over the home tab at launch. So the host
+///   builds the screen lazily, the first time the viewer
+///   opens the search tab; from then on it stays built
+///   (and keeps its query), like every other tab. The
+///   startup screen choice never names the search tab,
+///   so a cold start always lands on another tab first
+///   and the lazy build cannot be skipped past.
+class SearchTabScreen extends ConsumerStatefulWidget {
+  const SearchTabScreen({super.key});
+
+  @override
+  ConsumerState<SearchTabScreen> createState() => _SearchTabScreenState();
+}
+
+class _SearchTabScreenState extends ConsumerState<SearchTabScreen> {
+  /// Whether the viewer has opened the search tab in this
+  /// session; latches the lazy build (see the widget
+  /// comment).
+  bool _opened = false;
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen(tabIndexProvider, (_, next) {
+      if (next == AppTabs.search && !_opened) {
+        setState(() => _opened = true);
+      }
+    });
+    final tab = ref.watch(tabIndexProvider);
+    final reg = ref.watch(selectedRegistrationProvider);
+    if (reg == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('番組検索')),
+        body: NoDeviceView(
+          onRegister: () =>
+              ref.read(tabIndexProvider.notifier).select(AppTabs.settings),
+        ),
+      );
+    }
+    if (!_opened && tab != AppTabs.search) {
+      return const SizedBox.shrink();
+    }
+    return EpgSearchScreen(reg: reg);
   }
 }

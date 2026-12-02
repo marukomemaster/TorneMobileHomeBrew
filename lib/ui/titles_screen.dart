@@ -457,6 +457,7 @@ Future<void> playRecordedTitle({
     targets.add(
       PlayerRecordTarget(
         name: t.title,
+        broadcastStart: t.scheduledStart,
         start: () => engine.startPlayback(t, res),
         initialStart: isCurrent
             ? chosenInitialStart
@@ -699,9 +700,9 @@ class _TitleListState extends ConsumerState<_TitleList> {
     // each title's channel number and station logo from the
     // loaded channel lists, the reservation list's way: the
     // terrestrial list always, the BS / CS lists only when a
-    // title actually refers to them. Logos exist for
-    // terrestrial and BS; CS has none (unmeasured), so a CS
-    // title's row shows its number without a logo.
+    // title actually refers to them. Every band's logos
+    // come from the unit the same way (CS measured
+    // 2026-12-02, see cs_epg_providers.dart).
     final torne = ref.watch(torneStyleProvider);
     final channelDisplay = torne
         ? _resolveChannelDisplay(reg, allTitles)
@@ -865,6 +866,10 @@ class _TitleListState extends ConsumerState<_TitleList> {
         ? (ref.watch(bsChannelLogosProvider(reg)).value ??
               const <int, List<int>>{})
         : const <int, List<int>>{};
+    final csLogos = needsCs
+        ? (ref.watch(csChannelLogosProvider(reg)).value ??
+              const <int, List<int>>{})
+        : const <int, List<int>>{};
     final channels = [...terrestrial, ...bs, ...cs];
     final out = <String, TitleChannelDisplay>{};
     for (final t in titles) {
@@ -880,7 +885,7 @@ class _TitleListState extends ConsumerState<_TitleList> {
       }
       final logos = switch (sc.broadcastingType) {
         bsBroadcastingType => bsLogos,
-        csBroadcastingType => const <int, List<int>>{},
+        csBroadcastingType => csLogos,
         _ => terrestrialLogos,
       };
       out[t.id] = (

@@ -2,9 +2,12 @@
 /// Terrestrial and BS providers remain unchanged, including
 /// their cache keys.
 ///
-/// Channel logos are not fetched for CS: channelLogoDataGet
-/// with broadcastingType 4 is unmeasured, so the guide header
-/// shows CS channel names without logos (plan 137).
+/// Channel logos are fetched for CS too: channelLogoDataGet
+/// with broadcastingType 4 was measured on the owner's unit
+/// (FW 2.60, 2026-12-02) and returned 28,516 bytes decoding
+/// to 57 channel logos, in the same record shape as BS
+/// (31,112 bytes / 64 logos), so the CS guide header and
+/// rows ride the same logo path as the other bands.
 library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -41,5 +44,19 @@ final csEpgGuideProvider = FutureProvider.family<EpgGuide, RegisteredNasne>(
         .watch(deviceServicesProvider(reg))
         .metadata
         .getProgrammeGuide(csBroadcastingType, channels);
+  },
+);
+
+final csChannelLogosProvider =
+    FutureProvider.family<Map<int, List<int>>, RegisteredNasne>(
+  (ref, reg) async {
+    try {
+      return await ref
+          .watch(deviceServicesProvider(reg))
+          .metadata
+          .getChannelLogos(csBroadcastingType);
+    } on NasneError {
+      return const {};
+    }
   },
 );
