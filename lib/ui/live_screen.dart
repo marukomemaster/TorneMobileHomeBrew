@@ -46,12 +46,14 @@
 /// the same drive the live player's record action uses,
 /// reported in its wording.
 ///
-/// Under the torne style the rows carry the station logo
-/// over the channel number at their left edge (owner
-/// request 2026-12-02, the official live list's shape),
-/// resolved from the channel lists the recorded rows'
-/// way; CS, whose logos are not fetched, shows its
-/// number alone in the same fixed-width column.
+/// The rows carry the station logo over the channel
+/// number at their left edge (owner request 2026-12-02,
+/// the official live list's shape), resolved from the
+/// channel lists the recorded rows' way; a channel whose
+/// band serves no logo shows its number alone in the same
+/// fixed-width column. The pair paints on every variant,
+/// not only under the torne style (owner report
+/// 2026-12-03: the desktop rows showed neither).
 library;
 
 import 'dart:async';
@@ -217,9 +219,9 @@ String liveBandTabLabel(LiveBand band) => switch (liveBandKind(band)) {
   LiveBandKind.other => band.title,
 };
 
-/// One live channel's torne-style identity display: the
-/// channel number and station logo the channel lists
-/// provide for it (see _LiveList._resolveChannelDisplay).
+/// One live channel's identity display: the channel
+/// number and station logo the channel lists provide
+/// for it (see _LiveList._resolveChannelDisplay).
 /// Either half is null when the lists did not provide it.
 typedef LiveChannelDisplay = ({int? channelNumber, List<int>? logoBytes});
 
@@ -264,14 +266,12 @@ class _LiveList extends ConsumerWidget {
       if (channels.isEmpty) {
         return const Center(child: Text('視聴可能なチャンネルがありません'));
       }
-      // The torne-style rows' channel display (number +
-      // logo), resolved from the channel lists the
-      // recorded rows' way; the classic rows never read
-      // it, so the lists are only watched under the style.
-      final torne = ref.watch(torneStyleProvider);
-      final channelDisplay = torne
-          ? _resolveChannelDisplay(ref, channels)
-          : const <String, LiveChannelDisplay>{};
+      // The rows' channel display (number + logo),
+      // resolved from the channel lists the recorded
+      // rows' way. It is resolved on every variant, not
+      // only under the torne style (owner report
+      // 2026-12-03).
+      final channelDisplay = _resolveChannelDisplay(ref, channels);
       // One tab per band that actually offers a channel; the
       // selected band survives refreshes by container id and
       // falls back to the first tab when it is gone. Ahead of
@@ -312,7 +312,6 @@ class _LiveList extends ConsumerWidget {
                 _LiveChannelRow(
                   reg: reg,
                   channel: channel,
-                  torne: torne,
                   channelDisplay: channelDisplay[channel.id],
                   selected: channel.id == selectedId,
                   twoPane: twoPane,
@@ -392,22 +391,21 @@ class _LiveList extends ConsumerWidget {
     }, onRetry: () => ref.invalidate(liveChannelsProvider(reg)));
   }
 
-  /// Resolves the torne rows' per-channel display
-  /// (number + logo) from the channel lists and logo
-  /// maps, the recorded titles' way (see
-  /// titles_screen.dart): a live channel is matched to
-  /// its band's channel list on the service id — the
-  /// DIDL id's identity space is the channel list's —
-  /// and the number shown is that entry's own
-  /// channelNumber, so a channel reads as the same
-  /// number here as on the recorded and reservation
+  /// Resolves the rows' per-channel display (number +
+  /// logo) from the channel lists and logo maps, the
+  /// recorded titles' way (see titles_screen.dart): a
+  /// live channel is matched to its band's channel list
+  /// on the service id — the DIDL id's identity space is
+  /// the channel list's — and the number shown is that
+  /// entry's own channelNumber, so a channel reads as the
+  /// same number here as on the recorded and reservation
   /// rows. The BS / CS lists are only watched when a
   /// channel of the band is actually listed, and every
   /// band's logos come from the unit the same way (CS
   /// measured 2026-12-02, see cs_epg_providers.dart).
-  /// A channel the loaded lists do
-  /// not carry gets an empty display — its row keeps
-  /// just its texts, in the same fixed-width column.
+  /// A channel the loaded lists do not carry gets an
+  /// empty display — its row keeps just its texts, in
+  /// the same fixed-width column.
   Map<String, LiveChannelDisplay> _resolveChannelDisplay(
     WidgetRef ref,
     List<LiveChannel> channels,
@@ -479,7 +477,6 @@ class _LiveChannelRow extends ConsumerStatefulWidget {
   const _LiveChannelRow({
     required this.reg,
     required this.channel,
-    required this.torne,
     required this.channelDisplay,
     required this.selected,
     required this.twoPane,
@@ -492,14 +489,10 @@ class _LiveChannelRow extends ConsumerStatefulWidget {
   final RegisteredNasne reg;
   final LiveChannel channel;
 
-  /// Whether the torne style is in force: the row then
-  /// leads with the channel's logo and number instead of
-  /// the classic icon (see _torneLeading).
-  final bool torne;
-
-  /// The channel's resolved number and logo under the
-  /// torne style; null off the style, or when the
-  /// channel carried no broadcast identity to resolve.
+  /// The channel's resolved number and logo; null when
+  /// the channel carried no broadcast identity to
+  /// resolve. The row leads with them on every variant
+  /// (see _channelLeading).
   final LiveChannelDisplay? channelDisplay;
   final bool selected;
   final bool twoPane;
@@ -678,16 +671,17 @@ class _LiveChannelRowState extends ConsumerState<_LiveChannelRow> {
     );
   }
 
-  /// The torne-style leading (owner request 2026-12-02,
-  /// the official live list's shape): the station logo
-  /// over the channel number, in a column of one fixed
-  /// width, so the rows' texts start at the same edge
-  /// whether the band provides a logo (terrestrial / BS)
-  /// or only a number (CS, whose logos are not fetched),
-  /// and whether the number resolved at all. The logo
-  /// slot keeps its height when no logo paints, for the
-  /// same reason.
-  Widget _torneLeading(BuildContext context) {
+  /// The row's leading (owner request 2026-12-02, the
+  /// official live list's shape): the station logo over
+  /// the channel number, in a column of one fixed width,
+  /// so the rows' texts start at the same edge whether
+  /// the band provides a logo (terrestrial / BS / CS)
+  /// or only a number, and whether the number resolved
+  /// at all. The logo slot keeps its height when no logo
+  /// paints, for the same reason. Every variant leads
+  /// this way (owner report 2026-12-03); the classic
+  /// icon leading is gone.
+  Widget _channelLeading(BuildContext context) {
     final display = widget.channelDisplay;
     return SizedBox(
       width: 56,
@@ -743,9 +737,7 @@ class _LiveChannelRowState extends ConsumerState<_LiveChannelRow> {
           vertical: 4,
         ),
         visualDensity: VisualDensity.compact,
-        leading: widget.torne
-            ? _torneLeading(context)
-            : const Icon(Icons.live_tv_outlined),
+        leading: _channelLeading(context),
         title: Text(channel.channelName ?? channel.programTitle),
         subtitle: Text(
           _channelSubtitle(channel),

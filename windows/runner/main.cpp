@@ -25,6 +25,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);
+  // The origin only picks the monitor: Win32Window::Create
+  // centers the window in that monitor's work area (owner
+  // report 2026-12-03, see win32_window.cpp).
   Win32Window::Point origin(10, 10);
   // Desktop is a large-screen target: open at the same 1280x800 as
   // the macOS/Linux runners so the rail + two-pane layout is in

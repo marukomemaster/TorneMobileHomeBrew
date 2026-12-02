@@ -205,6 +205,24 @@ Widget _torneScheduleLeading({
   return const Icon(Icons.event_note_outlined);
 }
 
+/// The classic row's leading: the station logo when the
+/// band provides one, else the classic icon. The logo
+/// paints on every variant (owner report 2026-12-03);
+/// the torne leading's number fallback does not carry
+/// over — the classic rows never showed a number.
+Widget _classicScheduleLeading({required List<int>? logoBytes}) {
+  if (logoBytes != null) {
+    return Image.memory(
+      Uint8List.fromList(logoBytes),
+      height: 24,
+      fit: BoxFit.contain,
+      filterQuality: FilterQuality.high,
+      errorBuilder: (_, _, _) => const Icon(Icons.event_note_outlined),
+    );
+  }
+  return const Icon(Icons.event_note_outlined);
+}
+
 /// The torne row's title line: the channel number ahead of
 /// the programme title (the channel name when the
 /// reservation carries no title of its own).
@@ -333,19 +351,21 @@ class _ScheduleList extends ConsumerWidget {
         ? (ref.watch(csChannelsProvider(reg)).value ?? const <Channel>[])
         : const <Channel>[];
     final channels = [...terrestrial, ...bs, ...cs];
-    // The torne-style rows (torne_style_policy.dart) also
-    // read the station logos: every band's come from the
-    // unit the same way (CS measured 2026-12-02).
+    // The rows read the station logos: every band's come
+    // from the unit the same way (CS measured
+    // 2026-12-02). The logos are fetched on every
+    // variant, not only under the torne style (owner
+    // report 2026-12-03): the classic rows lead with the
+    // logo too, though the number stays torne-only —
+    // the classic rows never carried one.
     final torne = ref.watch(torneStyleProvider);
-    final terrestrialLogos = torne
-        ? (ref.watch(channelLogosProvider(reg)).value ??
-              const <int, List<int>>{})
-        : const <int, List<int>>{};
-    final bsLogos = torne && needsBs
+    final terrestrialLogos =
+        ref.watch(channelLogosProvider(reg)).value ?? const <int, List<int>>{};
+    final bsLogos = needsBs
         ? (ref.watch(bsChannelLogosProvider(reg)).value ??
               const <int, List<int>>{})
         : const <int, List<int>>{};
-    final csLogos = torne && needsCs
+    final csLogos = needsCs
         ? (ref.watch(csChannelLogosProvider(reg)).value ??
               const <int, List<int>>{})
         : const <int, List<int>>{};
@@ -386,19 +406,20 @@ class _ScheduleList extends ConsumerWidget {
               final channel = torne
                   ? _channelFor(channels, s.channel)
                   : null;
+              final logoBytes = _logoFor(
+                s.channel,
+                terrestrialLogos,
+                bsLogos,
+                csLogos,
+              );
               final tile = ListTile(
                 selected: s.id == selectedId,
                 leading: torne
                     ? _torneScheduleLeading(
                         channel: channel,
-                        logoBytes: _logoFor(
-                          s.channel,
-                          terrestrialLogos,
-                          bsLogos,
-                          csLogos,
-                        ),
+                        logoBytes: logoBytes,
                       )
-                    : const Icon(Icons.event_note_outlined),
+                    : _classicScheduleLeading(logoBytes: logoBytes),
                 // The torne row follows the official list's
                 // shape: number + programme title first, then
                 // channel, date and span, with the quality as

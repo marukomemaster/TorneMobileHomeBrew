@@ -1,14 +1,15 @@
-/// The torne-style programme guide header (owner
-/// request 2026-12-02): with the reskin in force each
-/// channel's header cell carries the channel number in
-/// a grey chip beside the station logo, the official
-/// guide's shape. The number is the channel list's own
-/// channelNumber, in the official three digits, and it
-/// shows on every band — CS included, whose logos the
-/// unit serves like the other bands' (measured
-/// 2026-12-02). A channel whose band map holds no logo
-/// still carries its chip. Off the style the header is
-/// the classic logo over the name, no chip.
+/// The programme guide header (owner request
+/// 2026-12-02): each channel's header cell carries the
+/// channel number in a grey chip beside the station
+/// logo, the official guide's shape. The number is the
+/// channel list's own channelNumber, in the official
+/// three digits, and it shows on every band — CS
+/// included, whose logos the unit serves like the other
+/// bands' (measured 2026-12-02). A channel whose band
+/// map holds no logo still carries its chip. The pair
+/// paints on every variant, not only with the reskin in
+/// force (owner report 2026-12-03: off the style the
+/// header showed the name alone).
 library;
 
 import 'dart:typed_data';
@@ -135,14 +136,12 @@ void main() {
       expect(find.byType(Image), findsOneWidget);
     });
 
-    testWidgets('off the style the header has no number chip', (
-      tester,
-    ) async {
+    testWidgets('off the style the header still carries the number '
+        'chip beside the logo', (tester) async {
       await _pumpGuide(tester, torne: false);
 
-      expect(find.text('011'), findsNothing);
-      expect(find.text('061'), findsNothing);
-      // The classic logo still paints.
+      expect(find.text('011'), findsOneWidget);
+      expect(find.text('061'), findsOneWidget);
       expect(find.byType(Image), findsOneWidget);
     });
   });

@@ -1113,7 +1113,6 @@ class _GuideViewState extends State<_GuideView> {
                               services: guide.services,
                               logos: widget.logos,
                               columnWidth: columnWidth,
-                              torne: widget.torne,
                             ),
                             Expanded(
                               child: _ContinuousGrid(
@@ -1195,7 +1194,6 @@ class _ChannelHeader extends StatelessWidget {
     required this.services,
     required this.logos,
     required this.columnWidth,
-    required this.torne,
   });
 
   final List<EpgServiceGuide> services;
@@ -1205,13 +1203,6 @@ class _ChannelHeader extends StatelessWidget {
   /// (epg_layout_policy.dart): the header cell over
   /// each grid column.
   final double columnWidth;
-
-  /// Whether the torne style is in force: the header
-  /// then carries the channel number chip beside the
-  /// station logo (owner request 2026-12-02, the
-  /// official guide's shape). The classic header is
-  /// the logo over the name, as it has always been.
-  final bool torne;
 
   @override
   Widget build(BuildContext context) {
@@ -1228,35 +1219,36 @@ class _ChannelHeader extends StatelessWidget {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    if (torne)
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          if (logos[service.channel.serviceId] != null) ...[
-                            SizedBox(
-                              height: 24,
-                              child: Image.memory(
-                                Uint8List.fromList(
-                                  logos[service.channel.serviceId]!,
-                                ),
-                                fit: BoxFit.contain,
+                    // The station logo beside the channel
+                    // number chip, over the name (owner
+                    // request 2026-12-02, the official
+                    // guide's shape). The pair paints on
+                    // every variant, not only under the
+                    // torne style: the desktop builds
+                    // showed the name alone (owner report
+                    // 2026-12-03), so the logo and the
+                    // number left the style gate while the
+                    // guide's colours stay behind it.
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (logos[service.channel.serviceId] != null) ...[
+                          SizedBox(
+                            height: 24,
+                            child: Image.memory(
+                              Uint8List.fromList(
+                                logos[service.channel.serviceId]!,
                               ),
+                              fit: BoxFit.contain,
                             ),
-                            const SizedBox(width: 4),
-                          ],
-                          _ChannelNumberChip(
-                            number: service.channel.channelNumber,
                           ),
+                          const SizedBox(width: 4),
                         ],
-                      )
-                    else if (logos[service.channel.serviceId] != null)
-                      SizedBox(
-                        height: 24,
-                        child: Image.memory(
-                          Uint8List.fromList(logos[service.channel.serviceId]!),
-                          fit: BoxFit.contain,
+                        _ChannelNumberChip(
+                          number: service.channel.channelNumber,
                         ),
-                      ),
+                      ],
+                    ),
                     Text(
                       service.channel.serviceName,
                       maxLines: 1,
@@ -1274,7 +1266,7 @@ class _ChannelHeader extends StatelessWidget {
   }
 }
 
-/// The torne-style header's channel number chip (owner
+/// The guide header's channel number chip (owner
 /// request 2026-12-02): the channel list's own number —
 /// the recorded / reservation rows' source — in a small
 /// grey rounded box beside the station logo, the

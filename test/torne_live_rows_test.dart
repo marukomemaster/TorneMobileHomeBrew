@@ -1,13 +1,13 @@
-/// The torne-style live rows (owner request 2026-12-02):
-/// with the reskin in force each channel row leads with
-/// the station logo over the channel number, resolved
-/// from the channel lists the recorded rows' way. Every
-/// band's logos come from the unit the same way (CS
-/// measured 2026-12-02); a channel that resolves to no
-/// logo shows its number alone in the same fixed-width
-/// column, so every row's texts start at the same edge.
-/// Off the style the rows keep the classic icon leading
-/// and no number.
+/// The live rows' channel leading (owner request
+/// 2026-12-02): each channel row leads with the station
+/// logo over the channel number, resolved from the
+/// channel lists the recorded rows' way. Every band's
+/// logos come from the unit the same way (CS measured
+/// 2026-12-02); a channel that resolves to no logo shows
+/// its number alone in the same fixed-width column, so
+/// every row's texts start at the same edge. The leading
+/// paints on every variant, not only with the reskin in
+/// force (owner report 2026-12-03).
 library;
 
 import 'dart:typed_data';
@@ -179,13 +179,13 @@ void main() {
       expect(find.byType(Image), findsOneWidget);
     });
 
-    testWidgets('off the style the rows keep the classic icon leading '
-        'and no number', (tester) async {
+    testWidgets('off the style the rows still lead with the logo '
+        'and the number', (tester) async {
       await _pumpLive(tester, torne: false);
 
-      expect(find.text('011'), findsNothing);
-      expect(find.byType(Image), findsNothing);
-      expect(find.byIcon(Icons.live_tv_outlined), findsWidgets);
+      expect(find.text('011'), findsOneWidget);
+      expect(find.byType(Image), findsOneWidget);
+      expect(find.byIcon(Icons.live_tv_outlined), findsNothing);
     });
   });
 }

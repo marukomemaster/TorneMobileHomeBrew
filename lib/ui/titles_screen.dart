@@ -101,12 +101,12 @@ import 'torne_style_policy.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
-/// What a torne-style title row shows of its channel (owner
+/// What a title row shows of its channel (owner
 /// request 2026-12-01, stage 1): the channel number the unit
 /// reports and the station logo bytes, each only when the
-/// loaded channel lists provide them. The classic row does
-/// not resolve either — the DIDL channel name in the
-/// subtitle is all it has ever shown.
+/// loaded channel lists provide them. The logo is resolved
+/// on every variant (owner report 2026-12-03); only the
+/// torne row prints the number with it.
 typedef TitleChannelDisplay = ({int? channelNumber, List<int>? logoBytes});
 
 /// The resume start a title offers (plan 86): the position the
@@ -696,17 +696,18 @@ class _TitleListState extends ConsumerState<_TitleList> {
     final filteredCount = filter.isActive
         ? applyTitleListView(allTitles, filter: filter, sort: _sort).length
         : null;
-    // The torne-style rows (torne_style_policy.dart) resolve
-    // each title's channel number and station logo from the
-    // loaded channel lists, the reservation list's way: the
-    // terrestrial list always, the BS / CS lists only when a
-    // title actually refers to them. Every band's logos
-    // come from the unit the same way (CS measured
-    // 2026-12-02, see cs_epg_providers.dart).
+    // The rows resolve each title's channel number and
+    // station logo from the loaded channel lists, the
+    // reservation list's way: the terrestrial list
+    // always, the BS / CS lists only when a title
+    // actually refers to them. Every band's logos come
+    // from the unit the same way (CS measured
+    // 2026-12-02, see cs_epg_providers.dart). The
+    // resolution runs on every variant (owner report
+    // 2026-12-03): the logo prefixes the title anywhere,
+    // while the number stays part of the torne row.
     final torne = ref.watch(torneStyleProvider);
-    final channelDisplay = torne
-        ? _resolveChannelDisplay(reg, allTitles)
-        : const <String, TitleChannelDisplay>{};
+    final channelDisplay = _resolveChannelDisplay(reg, allTitles);
     final column = Column(
       children: [
         if (counts != null)
@@ -837,7 +838,7 @@ class _TitleListState extends ConsumerState<_TitleList> {
     return torne ? TorneBackdrop(child: column) : column;
   }
 
-  /// Resolves the torne rows' per-title channel display
+  /// Resolves the rows' per-title channel display
   /// (number + logo) from the channel lists and logo maps.
   /// A title whose channel is not in the loaded lists gets
   /// an empty display — the row then keeps just its texts,
@@ -1029,10 +1030,11 @@ class _TitleRow extends ConsumerStatefulWidget {
   /// remote's menu key — is the classic row's, untouched.
   final bool torne;
 
-  /// The channel number / logo the torne row prefixes its
-  /// title with; null (or empty fields) off the reskin or
-  /// when the channel lists do not resolve the title's
-  /// channel.
+  /// The channel number / logo the row prefixes its
+  /// title with; null when the channel lists do not
+  /// resolve the title's channel. The logo prefixes on
+  /// every variant; the number only under the torne
+  /// style (see _titleText).
   final TitleChannelDisplay? channelDisplay;
 
   @override
@@ -1207,17 +1209,21 @@ class _TitleRowState extends ConsumerState<_TitleRow> {
     return KeyEventResult.ignored;
   }
 
-  /// The torne row's title: the station logo and the
-  /// channel number ahead of the title text, each only when
-  /// the channel lists provided it. The classic row's title
-  /// is the text alone.
+  /// The row's title: the station logo ahead of the
+  /// title text on every variant, and — under the torne
+  /// style — the channel number with it, each only when
+  /// the channel lists provided it. A row with neither
+  /// is the classic text alone.
   Widget _titleText(BuildContext context) {
     final t = widget.title;
     final text = Text(t.title, maxLines: 2, overflow: TextOverflow.ellipsis);
     final display = widget.channelDisplay;
-    if (!widget.torne ||
-        display == null ||
+    if (display == null ||
         (display.channelNumber == null && display.logoBytes == null)) {
+      return text;
+    }
+    final showNumber = widget.torne && display.channelNumber != null;
+    if (display.logoBytes == null && !showNumber) {
       return text;
     }
     return Row(
@@ -1232,7 +1238,7 @@ class _TitleRowState extends ConsumerState<_TitleRow> {
           ),
           const SizedBox(width: 5),
         ],
-        if (display.channelNumber != null) ...[
+        if (showNumber) ...[
           Text(
             '${display.channelNumber}',
             style: Theme.of(context).textTheme.titleMedium
