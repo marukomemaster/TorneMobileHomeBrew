@@ -1,0 +1,28 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Standard edition (product flavor "standard"): merged
+         over the main manifest.
+
+         Picture-in-Picture for the portrait live layout
+         (owner request 2026-12-03): the phone edition can
+         shrink live viewing into a floating window from the
+         portrait panel's PinP button. The declaration lives
+         in this flavor's overlay, not the main manifest, so
+         the TV edition — whose devices have no PiP window —
+         keeps the platform default of no PiP support; the
+         platform bridge in MainActivity answers false there
+         for the same reason, and the Dart side never offers
+         the button on that edition.
+
+         configChanges is repeated with the main manifest's
+         value (the merger takes this source's attribute):
+         PiP entry and exit resize the activity, and the
+         size / layout entries already in the list are what
+         keep that a resize of the Flutter view instead of
+         an activity recreation. -->
+    <application>
+        <activity
+            android:name="com.markun.tmhb.MainActivity"
+            android:supportsPictureInPicture="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"/>
+    </application>
+</manifest>

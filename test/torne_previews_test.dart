@@ -9,6 +9,7 @@
 ///   TMHB_TORNE_PREVIEWS=1 flutter test test/torne_previews_test.dart
 library;
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -29,6 +30,10 @@ import 'package:tmhb/ui/app_shell.dart';
 import 'package:tmhb/ui/auto_record_policy.dart';
 import 'package:tmhb/ui/epg_screen.dart';
 import 'package:tmhb/ui/home_screen.dart';
+import 'package:tmhb/ui/player_channel_strip.dart';
+import 'package:tmhb/ui/player_portrait_panel.dart';
+import 'package:tmhb/ui/player_portrait_policy.dart';
+import 'package:tmhb/ui/player_record_policy.dart';
 import 'package:tmhb/ui/player_subtitle_policy.dart';
 import 'package:tmhb/ui/remote_cast_screen.dart';
 import 'package:tmhb/ui/schedules_screen.dart';
@@ -1119,5 +1124,222 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     await _savePreview(tester, '12_search_tab.png');
+  });
+
+  testWidgets('preview: portrait live player', (tester) async {
+    if (!_enabled) return;
+    // The programme span straddles the moment the
+    // preview runs, so the progress block shows an
+    // elapsed part and a remaining part like the real
+    // panel does.
+    final now = DateTime.now();
+    final start = now.subtract(const Duration(minutes: 10));
+    final end = now.add(const Duration(minutes: 20));
+    final programme = PlayerLiveProgramme(
+      title: 'ロバート秋山＆富士彦のオレ達商店ＧＵＹ',
+      start: start,
+      end: end,
+      broadcastingType: terrestrialBroadcastingType,
+      serviceId: 100,
+      channelNumber: 61,
+      shortText: 'ついにあの企画が帰って来た！夜の街と戯れる「オレ達歓楽ＧＵＹ」！'
+          '美しい肉体を堪能できる超人気店や歌の極意を教えてくれる大人の音楽室で大人の夜を満喫します。',
+      description: 'ロバート秋山と富士彦が、全国各地の“街”を訪れ商店街・歓楽街・温泉街などに息づく人や文化を掘り下げていく地域密着型バラエティ番組。',
+      cast: '秋山竜次（ロバート）\n富士彦',
+      genreLabel: 'バラエティ',
+      nextTitle: 'ウェザータイム',
+      nextStart: end,
+      nextEnd: end.add(const Duration(minutes: 5)),
+    );
+    final logo = await _tileAsync(
+      tester,
+      const Color(0xFFFFD54F),
+      const Color(0xFFFF8F00),
+    );
+    await _pumpPreview(
+      tester,
+      Scaffold(
+        body: Column(
+          children: [
+            AspectRatio(
+              aspectRatio: 16 / 9,
+              child: Container(
+                color: const Color(0xFF101418),
+                child: const Center(
+                  child: Icon(
+                    Icons.live_tv,
+                    size: 64,
+                    color: Colors.white54,
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: PlayerPortraitPanel(
+                reg: _reg,
+                channelName: 'ＨＴＢ１',
+                broadcastingType: terrestrialBroadcastingType,
+                serviceId: 100,
+                channelNumber: 61,
+                programme: programme,
+                playingStream: Stream.value(true),
+                initialPlaying: true,
+                bufferStream: Stream.value(const Duration(seconds: 1)),
+                initialBuffer: const Duration(seconds: 1),
+                volumeStream: Stream.value(100),
+                initialVolume: 100,
+                onTogglePlayPause: () {},
+                onVolumeChanged: (_) {},
+                subtitlesOn: false,
+                subtitlesEnabled: true,
+                onToggleSubtitles: () {},
+                audioTrackCount: 1,
+                selectedAudioIndex: 0,
+                onSelectAudio: (_) {},
+                onFullscreen: () {},
+                recordOffered: true,
+                recordState: LiveProgrammeReservationState.none,
+                onRecordAction: () {},
+              ),
+            ),
+          ],
+        ),
+      ),
+      (child) => ProviderScope(
+        overrides: [
+          torneStyleProvider.overrideWithValue(true),
+          channelLogosProvider.overrideWith((ref, r) async => {100: logo}),
+        ],
+        child: child,
+      ),
+    );
+    await _savePreview(tester, '13_portrait_player.png');
+  });
+
+  testWidgets('preview: channel strip over the player', (tester) async {
+    if (!_enabled) return;
+    // The band's channels with the programmes on air,
+    // straddling the moment the preview runs so the
+    // progress tracks show an elapsed part, the way the
+    // reference strip shows them. The fifth channel is
+    // the one being watched: its card carries the
+    // highlight, and the raised strip scrolls it to the
+    // front.
+    PlayerLiveProgramme programme(String title, String nextTitle) {
+      final now = DateTime.now();
+      final start = now.subtract(const Duration(minutes: 10));
+      final end = now.add(const Duration(minutes: 20));
+      return PlayerLiveProgramme(
+        title: title,
+        start: start,
+        end: end,
+        broadcastingType: terrestrialBroadcastingType,
+        serviceId: 100,
+        nextTitle: nextTitle,
+        nextStart: end,
+        nextEnd: end.add(const Duration(minutes: 30)),
+      );
+    }
+
+    PlayerStripChannel channel(
+      int serviceId,
+      String name,
+      String title,
+      String nextTitle,
+    ) {
+      return PlayerStripChannel(
+        name: name,
+        broadcastingType: terrestrialBroadcastingType,
+        serviceId: serviceId,
+        programmeQuery: () async => programme(title, nextTitle),
+      );
+    }
+
+    final channels = [
+      channel(100, 'NHK総合・札幌', 'NHKニュース・気象情報', 'ドキュメンタリー「北の大地」'),
+      channel(200, 'NHKEテレ・札幌', 'ETV特集 ダンカイ〜ニッポン戦後サブカル', '趣味の園芸'),
+      channel(300, 'HBC', '賞金先渡しクイズ SAVE MONEY', 'かまいたちの知らんけど'),
+      channel(400, 'STV', 'news every. 特集', 'バラエティ特番'),
+      channel(500, 'HTB', 'FRUITS ZIPPERのNEW KAWAIIってしてよ？', '水曜どうでしょうプレミア'),
+      channel(600, 'UHB', 'ダークサイドミステリー 歴史の闇', 'FNN Live News'),
+    ];
+    final logo = await _tileAsync(
+      tester,
+      const Color(0xFFECEFF1),
+      const Color(0xFF90A4AE),
+    );
+    Channel listChannel(int serviceId, int number, String name) => Channel(
+      broadcastingType: terrestrialBroadcastingType,
+      networkId: 1,
+      transportStreamId: serviceId,
+      serviceId: serviceId,
+      serviceType: 1,
+      channelNumber: number,
+      serviceName: name,
+    );
+    await _pumpPreview(
+      tester,
+      Scaffold(
+        backgroundColor: Colors.black,
+        body: Stack(
+          children: [
+            Container(
+              color: const Color(0xFF101418),
+              child: const Center(
+                child: Icon(Icons.live_tv, size: 64, color: Colors.white54),
+              ),
+            ),
+            PlayerChannelStripOverlay(
+              reg: _reg,
+              channels: channels,
+              currentIndex: 4,
+              enabled: true,
+              onSelect: (_) {},
+            ),
+          ],
+        ),
+      ),
+      (child) => ProviderScope(
+        overrides: [
+          torneStyleProvider.overrideWithValue(true),
+          channelsProvider.overrideWith(
+            (ref, reg) async => [
+              listChannel(100, 11, 'NHK総合・札幌'),
+              listChannel(200, 21, 'NHKEテレ・札幌'),
+              listChannel(300, 31, 'HBC'),
+              listChannel(400, 51, 'STV'),
+              listChannel(500, 61, 'HTB'),
+              listChannel(600, 81, 'UHB'),
+            ],
+          ),
+          channelLogosProvider.overrideWith(
+            (ref, reg) async => {
+              100: logo,
+              200: logo,
+              300: logo,
+              400: logo,
+              500: logo,
+              600: logo,
+            },
+          ),
+        ],
+        child: child,
+      ),
+    );
+    // Raise the strip with a tap on the picture, as the
+    // viewer does, and let the programme resolution and
+    // the scroll to the watched channel land. The logos
+    // only start decoding once the strip stands, so —
+    // like _pumpPreview's thumbnails — they get real
+    // time before the capture.
+    await tester.tapAt(const Offset(195, 120));
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 400)),
+    );
+    await tester.pump();
+    await _savePreview(tester, '15_channel_strip.png');
   });
 }

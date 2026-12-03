@@ -538,19 +538,26 @@ class _KorosukeBubbleState extends ConsumerState<_KorosukeBubble> {
     final reg = widget.reg;
     final now = DateTime.now();
     final log = ref.watch(autoRecordLogProvider);
+    final logLines = [
+      for (final e in log)
+        KorosukeLogLine(
+          at: e.at,
+          regName: e.regName,
+          createdReservation:
+              e.kind == AutoRecordLogKind.reserved ||
+              e.kind == AutoRecordLogKind.auto,
+          byAutoPick: e.kind == AutoRecordLogKind.auto,
+          title: e.title,
+          sawConflict: e.kind == AutoRecordLogKind.conflict,
+        ),
+    ];
     final latest = korosukeLatestCheckReservation(
-      [
-        for (final e in log)
-          KorosukeLogLine(
-            at: e.at,
-            regName: e.regName,
-            createdReservation:
-                e.kind == AutoRecordLogKind.reserved ||
-                e.kind == AutoRecordLogKind.auto,
-            byAutoPick: e.kind == AutoRecordLogKind.auto,
-            title: e.title,
-          ),
-      ],
+      logLines,
+      regName: reg.friendlyName,
+      now: now,
+    );
+    final latestConflicts = korosukeLatestCheckConflictCount(
+      logLines,
       regName: reg.friendlyName,
       now: now,
     );
@@ -588,6 +595,7 @@ class _KorosukeBubbleState extends ConsumerState<_KorosukeBubble> {
       KorosukeFacts(
         autoRecordedTitle: latest?.title,
         autoRecordedByAutoPick: latest?.byAutoPick ?? false,
+        autoRecordConflictCount: latestConflicts,
         newProgrammeStart: newProgramme?.start,
         newProgrammeTitle: newProgramme?.title,
         castPerformerName: castProgramme?.name,

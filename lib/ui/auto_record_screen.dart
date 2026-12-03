@@ -1,10 +1,12 @@
 /// Auto record rules screen (user-fork addition):
 /// the standing rules in priority order, the manual
-/// check, and the check log. See
-/// auto_record_policy.dart for what a rule means and
-/// app/auto_record_providers.dart for the check
-/// itself.
+/// check, the newest check's stored result and the
+/// check log. See auto_record_policy.dart for what a
+/// rule means and app/auto_record_providers.dart for
+/// the check itself.
 library;
+
+import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -17,6 +19,7 @@ import '../app/state.dart';
 import '../core/core.dart';
 import 'auto_record_policy.dart';
 import 'epg_genre.dart';
+import 'epg_search.dart';
 import 'format.dart';
 import 'ranking_screen.dart';
 import 'tv_focus.dart';
@@ -61,6 +64,7 @@ class _AutoRecordScreenState extends ConsumerState<AutoRecordScreen> {
   Widget build(BuildContext context) {
     final rules = ref.watch(autoRecordRulesProvider);
     final log = ref.watch(autoRecordLogProvider);
+    final lastResult = ref.watch(autoRecordLastResultProvider);
     final autoSettings = ref.watch(autoPickSettingsProvider);
     final autoSettingsNotifier = ref.read(autoPickSettingsProvider.notifier);
     return Scaffold(
@@ -105,6 +109,41 @@ class _AutoRecordScreenState extends ConsumerState<AutoRecordScreen> {
               label: const Text('今すぐチェック'),
             ),
           ),
+          const Divider(height: 32),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              '前回のチェック結果',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          if (lastResult == null)
+            const TvFocusAnchor(
+              child: Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('まだチェック結果はありません。'),
+              ),
+            )
+          else
+            ListTile(
+              title: Text(
+                '${formatDateTimeWithWeekdayJst(lastResult.checkedAt)} のチェック',
+              ),
+              subtitle: Text(
+                '予約 ${lastResult.reserved} 件'
+                ' ・ 競合で見送り ${lastResult.conflictTotal} 件'
+                '${lastResult.alreadyReserved > 0 ? ' ・ すでに予約済み ${lastResult.alreadyReserved} 件' : ''}'
+                '${lastResult.otherUnitReserved > 0 ? ' ・ もう1台で予約済み ${lastResult.otherUnitReserved} 件' : ''}',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) =>
+                      AutoRecordCheckResultScreen(result: lastResult),
+                ),
+              ),
+            ),
           const Divider(height: 32),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -257,20 +296,137 @@ class _AutoRecordScreenState extends ConsumerState<AutoRecordScreen> {
   }
 }
 
+/// One check's stored outcome in full (owner request
+/// 2026-12-03): the tallies, and every programme the
+/// check left unrecorded over a conflict, shown with
+/// the reservation it clashed with. The pair is the
+/// point — "the tuner was taken" is only half the
+/// answer without "by what". The duplicates are
+/// counts here, as they are in the result: they lost
+/// the tuner to nothing, the programme is simply held
+/// already, by this unit or by the other one.
+class AutoRecordCheckResultScreen extends StatelessWidget {
+  const AutoRecordCheckResultScreen({super.key, required this.result});
+
+  final AutoRecordCheckResult result;
+
+  @override
+  Widget build(BuildContext context) {
+    final titleStyle = Theme.of(context).textTheme.titleMedium;
+    return Scaffold(
+      appBar: AppBar(title: const Text('チェック結果')),
+      body: ListView(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              '${formatDateTimeWithWeekdayJst(result.checkedAt)} のチェック',
+              style: titleStyle,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              '予約できた番組：${result.reserved} 件'
+              '${result.auto > 0 ? '\n自動で予約した番組：${result.auto} 件' : ''}'
+              '${result.alreadyReserved > 0 ? '\nすでに予約済みで見送り：${result.alreadyReserved} 件' : ''}'
+              '${result.otherUnitReserved > 0 ? '\nもう1台の nasne で予約済みのため見送り：${result.otherUnitReserved} 件' : ''}'
+              '${result.errors > 0 ? '\nエラー：${result.errors} 件' : ''}',
+            ),
+          ),
+          const Divider(height: 32),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text('競合で見送った番組（${result.conflictTotal} 件）', style: titleStyle),
+          ),
+          if (result.conflictTotal == 0)
+            const TvFocusAnchor(
+              child: Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('競合で見送った番組はありませんでした。'),
+              ),
+            )
+          else ...[
+            for (final item in result.conflicts)
+              TvFocusAnchor(child: _conflictTile(item)),
+            if (result.conflictsFolded > 0)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Text(
+                  'ほか ${result.conflictsFolded} 件（表示は先頭 ${result.conflicts.length} 件まで）',
+                ),
+              ),
+          ],
+          const SizedBox(height: 24),
+        ],
+      ),
+    );
+  }
+
+  /// One conflict: the programme left unrecorded, then
+  /// the reservation that held the tuner, then the
+  /// unit and the rule that had claimed the programme.
+  /// Display only, so on the TV variant it is a focus
+  /// anchor like the rules screen's log rows (see
+  /// TvFocusAnchor).
+  Widget _conflictTile(AutoRecordCheckConflict item) {
+    return ListTile(
+      leading: const Icon(Icons.event_busy),
+      title: Text(
+        item.title.isEmpty ? '（タイトルなし）' : item.title,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Text(
+        '${item.channelName}'
+        ' ・ ${formatDateTimeWithWeekdayJst(item.start)}'
+        ' 〜 ${formatTimeJst(item.end)}\n'
+        '競合：${item.opponentTitle.isEmpty ? '（タイトルなし）' : item.opponentTitle}'
+        '（${formatDateTimeWithWeekdayJst(item.opponentStart)}'
+        ' 〜 ${formatTimeJst(item.opponentEnd)}）\n'
+        '${item.regName} ・ ${item.ruleText}',
+      ),
+      isThreeLine: true,
+    );
+  }
+}
+
 /// One rule's editor: the positive conditions (a
 /// keyword, a genre, or both), the refinements on
 /// top of them (one channel, exclusion keywords, a
 /// time-of-day window, a weekday set), the repeat
-/// mode and the recording quality. Saving
-/// an existing rule keeps its place in the priority
-/// order; deleting removes it outright (reservations
-/// it already made stay — they are the unit's, not
-/// the rule's).
+/// mode and the recording quality. Under the form, a
+/// preview lists the programmes the conditions as
+/// edited match in the held guide, judged by the
+/// check's own match (see
+/// [autoRecordRulePreviewMatches]), so what a rule
+/// would record is visible before it is saved.
+/// Saving an existing rule keeps its place in the
+/// priority order; deleting removes it outright
+/// (reservations it already made stay — they are the
+/// unit's, not the rule's).
 class AutoRecordRuleEditScreen extends ConsumerStatefulWidget {
-  const AutoRecordRuleEditScreen({super.key, this.rule});
+  const AutoRecordRuleEditScreen({
+    super.key,
+    this.rule,
+    this.initialKeyword = '',
+    this.initialGenreLevel1,
+  });
 
   /// The rule being edited; null when adding.
   final AutoRecordRule? rule;
+
+  /// The keyword a new rule starts with, carried in
+  /// from elsewhere (the programme search's handover,
+  /// see epg_search_screen.dart); ignored when
+  /// editing, where [rule] wins.
+  final String initialKeyword;
+
+  /// The genre a new rule starts with, carried in
+  /// the same way; ignored when editing.
+  final int? initialGenreLevel1;
 
   @override
   ConsumerState<AutoRecordRuleEditScreen> createState() =>
@@ -280,12 +436,12 @@ class AutoRecordRuleEditScreen extends ConsumerStatefulWidget {
 class _AutoRecordRuleEditScreenState
     extends ConsumerState<AutoRecordRuleEditScreen> {
   late final TextEditingController _keyword = TextEditingController(
-    text: widget.rule?.keyword ?? '',
+    text: widget.rule?.keyword ?? widget.initialKeyword,
   );
   late final TextEditingController _exclude = TextEditingController(
     text: widget.rule?.excludeKeywords.join('、') ?? '',
   );
-  late int? _genre = widget.rule?.genreLevel1;
+  late int? _genre = widget.rule?.genreLevel1 ?? widget.initialGenreLevel1;
   late AutoRecordChannel? _channel = widget.rule?.channel;
   late bool _onceOnly = widget.rule?.onceOnly ?? false;
   late int? _qualityMode = widget.rule?.qualityMode;
@@ -293,11 +449,51 @@ class _AutoRecordRuleEditScreenState
   late int? _endMinute = widget.rule?.endMinuteOfDay;
   late final Set<int> _weekdays = {...(widget.rule?.weekdays ?? const <int>{})};
 
+  /// The keyword and exclusion texts the match
+  /// preview is computed from: the fields' contents,
+  /// applied once typing settles — the search
+  /// screen's debounce, for the same reason (a burst
+  /// of keystrokes runs one pass over the whole
+  /// guide, not one per character). Saving reads the
+  /// controllers themselves, never these, so a save
+  /// inside the debounce window still saves what is
+  /// typed.
+  late String _appliedKeyword = _keyword.text;
+  late String _appliedExcludeText = _exclude.text;
+  Timer? _previewDebounce;
+
+  /// The last preview computed, and the inputs it was
+  /// computed from: the guide scan is the editor's one
+  /// expensive pass, and a rebuild that changes
+  /// nothing it reads reuses it (see
+  /// [_previewMatchesFor]).
+  List<EpgSearchHit>? _previewCache;
+  String? _previewCacheKey;
+
+  @override
+  void initState() {
+    super.initState();
+    _keyword.addListener(_onPreviewTextChanged);
+    _exclude.addListener(_onPreviewTextChanged);
+  }
+
   @override
   void dispose() {
+    _previewDebounce?.cancel();
     _keyword.dispose();
     _exclude.dispose();
     super.dispose();
+  }
+
+  void _onPreviewTextChanged() {
+    _previewDebounce?.cancel();
+    _previewDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      setState(() {
+        _appliedKeyword = _keyword.text;
+        _appliedExcludeText = _exclude.text;
+      });
+    });
   }
 
   /// The channels the editor can offer: every service
@@ -345,16 +541,144 @@ class _AutoRecordRuleEditScreenState
     ];
   }
 
+  /// The held guide as search hits — every event of
+  /// every registered unit's three guides, the set
+  /// the checker plans against — merged across units
+  /// by programme identity (see
+  /// [autoRecordProgrammeKey]): two units holding the
+  /// same guide would otherwise list every programme
+  /// twice. [signature] identifies the exact guide
+  /// objects the hits came from (the match preview's
+  /// cache key reads it); [loaded] is false while no
+  /// guide has landed at all.
+  ({List<EpgSearchHit> hits, bool loaded, String signature}) _guideHits() {
+    final registrations =
+        ref.watch(registrationsProvider).value ?? const <RegisteredNasne>[];
+    final seen = <String>{};
+    final hits = <EpgSearchHit>[];
+    var loaded = false;
+    final signature = StringBuffer();
+    for (final reg in registrations) {
+      for (final provider in [
+        epgGuideProvider(reg),
+        bsEpgGuideProvider(reg),
+        csEpgGuideProvider(reg),
+      ]) {
+        final guide = ref.watch(provider).value;
+        signature.write(guide == null ? '-' : identityHashCode(guide));
+        signature.write(';');
+        if (guide == null) continue;
+        loaded = true;
+        for (final service in guide.services) {
+          for (final event in service.events) {
+            final key = autoRecordProgrammeKey(
+              broadcastingType: service.channel.broadcastingType,
+              serviceId: service.channel.serviceId,
+              start: event.start,
+            );
+            if (seen.add(key)) {
+              hits.add(EpgSearchHit(service: service, event: event));
+            }
+          }
+        }
+      }
+    }
+    return (hits: hits, loaded: loaded, signature: signature.toString());
+  }
+
   /// The exclusion field's contents as a keyword
   /// list: split on 、, commas and newlines, trimmed,
   /// blanks and repeats dropped.
-  List<String> _excludeList() {
+  List<String> _excludeList() => _excludeListOf(_exclude.text);
+
+  /// [text] as an exclusion keyword list (see
+  /// [_excludeList]).
+  List<String> _excludeListOf(String text) {
     final out = <String>[];
-    for (final part in _exclude.text.split(RegExp(r'[、,\n]'))) {
+    for (final part in text.split(RegExp(r'[、,\n]'))) {
       final word = part.trim();
       if (word.isNotEmpty && !out.contains(word)) out.add(word);
     }
     return out;
+  }
+
+  /// One rule from the form's selection fields
+  /// (genre, channel, time-of-day window, weekdays,
+  /// repeat mode, quality), with the texts the caller
+  /// passes: the save path passes the fields as
+  /// typed, the match preview the texts as applied
+  /// (see [_draftRule]).
+  AutoRecordRule _ruleFromFields({
+    required String id,
+    required bool enabled,
+    required String keyword,
+    required List<String> excludeKeywords,
+  }) => AutoRecordRule(
+    id: id,
+    keyword: keyword,
+    genreLevel1: _genre,
+    channel: _channel,
+    excludeKeywords: excludeKeywords,
+    startMinuteOfDay: _startMinute,
+    endMinuteOfDay: _endMinute,
+    weekdays: _weekdays,
+    onceOnly: _onceOnly,
+    qualityMode: _qualityMode,
+    enabled: enabled,
+  );
+
+  /// The rule as the match preview judges it: the
+  /// form's contents with the texts as last applied
+  /// (see [_appliedKeyword]). The id and the enabled
+  /// flag carry no meaning for matching — the preview
+  /// shows what the conditions claim, on or off — and
+  /// the time-of-day bounds pass through as picked,
+  /// so a half-picked window reads exactly as the
+  /// stored form would (no window until both bounds
+  /// are set; see [AutoRecordRule.hasTimeRange]).
+  AutoRecordRule _draftRule() => _ruleFromFields(
+    id: widget.rule?.id ?? 'preview',
+    enabled: true,
+    keyword: _appliedKeyword.trim(),
+    excludeKeywords: _excludeListOf(_appliedExcludeText),
+  );
+
+  /// The draft rule's matches over the held guide,
+  /// cached on everything the computation reads: the
+  /// applied texts, the selection fields, the guide
+  /// objects' identity and the minute — a rebuild
+  /// that changes none of them reuses the last pass
+  /// instead of rescanning the whole guide.
+  List<EpgSearchHit> _previewMatchesFor(
+    AutoRecordRule draft,
+    ({List<EpgSearchHit> hits, bool loaded, String signature}) guide,
+  ) {
+    final now = DateTime.now();
+    final channel = draft.channel;
+    final key = [
+      draft.keyword,
+      draft.excludeKeywords.join('、'),
+      draft.genreLevel1,
+      channel == null
+          ? '-'
+          : '${channel.networkId}/${channel.transportStreamId}'
+                '/${channel.serviceId}',
+      draft.startMinuteOfDay,
+      draft.endMinuteOfDay,
+      (draft.weekdays.toList()..sort()).join(','),
+      guide.signature,
+      now.millisecondsSinceEpoch ~/ Duration.millisecondsPerMinute,
+    ].join('|');
+    final cached = _previewCache;
+    if (cached != null && _previewCacheKey == key) return cached;
+    final matches = autoRecordRulePreviewMatches(
+      rule: draft,
+      hits: guide.hits,
+      now: now,
+    );
+    _previewCache = matches;
+    _previewCacheKey = key;
+    return matches;
   }
 
   Future<void> _pickTime({required bool start}) async {
@@ -391,18 +715,11 @@ class _AutoRecordRuleEditScreenState
     }
     final notifier = ref.read(autoRecordRulesProvider.notifier);
     final existing = widget.rule;
-    AutoRecordRule build(String id, bool enabled) => AutoRecordRule(
+    AutoRecordRule build(String id, bool enabled) => _ruleFromFields(
       id: id,
-      keyword: keyword,
-      genreLevel1: _genre,
-      channel: _channel,
-      excludeKeywords: _excludeList(),
-      startMinuteOfDay: _startMinute,
-      endMinuteOfDay: _endMinute,
-      weekdays: _weekdays,
-      onceOnly: _onceOnly,
-      qualityMode: _qualityMode,
       enabled: enabled,
+      keyword: keyword,
+      excludeKeywords: _excludeList(),
     );
     if (existing == null) {
       await notifier.add(
@@ -412,6 +729,94 @@ class _AutoRecordRuleEditScreenState
       await notifier.update(build(existing.id, existing.enabled));
     }
     if (mounted) Navigator.pop(context);
+  }
+
+  /// How many matches the preview lists before it
+  /// folds the rest into a count: the editor is a
+  /// form, not a results screen — enough rows to see
+  /// the conditions bite, not the whole guide.
+  static const _previewRowCap = 20;
+
+  /// The match preview section, under the form: the
+  /// programmes the conditions as currently edited
+  /// match in the held guide, judged by the check's
+  /// own match (see [autoRecordRulePreviewMatches]).
+  /// The texts follow typing with the debounce (see
+  /// [_appliedKeyword]); every other condition
+  /// applies the moment it changes.
+  Widget _previewSection(BuildContext context) {
+    final draft = _draftRule();
+    final Widget body;
+    var countLabel = '';
+    if (!draft.isConfigured) {
+      body = const Text('キーワードかジャンルを入力すると、番組表から合う番組をここに表示します。');
+    } else {
+      final guide = _guideHits();
+      if (!guide.loaded) {
+        body = const Text('番組表を読み込み中です。');
+      } else {
+        final matches = _previewMatchesFor(draft, guide);
+        if (matches.isEmpty) {
+          body = const Text('条件に合う番組は見つかりませんでした。');
+        } else {
+          countLabel = '${matches.length} 件';
+          body = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final hit in matches.take(_previewRowCap))
+                TvFocusAnchor(child: _previewRow(hit)),
+              if (matches.length > _previewRowCap)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text('ほか ${matches.length - _previewRowCap} 件'),
+                ),
+            ],
+          );
+        }
+      }
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'この条件に合う番組',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            if (countLabel.isNotEmpty) Text(countLabel),
+          ],
+        ),
+        const SizedBox(height: 8),
+        body,
+      ],
+    );
+  }
+
+  /// One preview row: the search results' row shape —
+  /// the title over the channel name and the
+  /// start–end times. Display only, so on the TV
+  /// variant it is a focus anchor like the rules
+  /// screen's log rows (see TvFocusAnchor).
+  Widget _previewRow(EpgSearchHit hit) {
+    final event = hit.event;
+    return ListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      title: Text(
+        event.title ?? '番組情報なし',
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Text(
+        '${hit.channelName}\n'
+        '${formatDateTimeWithWeekdayJst(event.start)} 〜 '
+        '${formatTimeJst(event.end)}',
+      ),
+      isThreeLine: true,
+    );
   }
 
   Future<void> _delete() async {
@@ -595,7 +1000,9 @@ class _AutoRecordRuleEditScreenState
             ],
             onChanged: (value) => setState(() => _qualityMode = value),
           ),
-          const SizedBox(height: 8),
+          const Divider(height: 32),
+          _previewSection(context),
+          const SizedBox(height: 16),
           const Text(
             'キーワードとジャンルの両方を指定すると、両方に合う番組だけが対象になります。'
             'チャンネル・曜日・時間帯も同じく、すべてに合う番組だけが対象です。'
@@ -603,7 +1010,10 @@ class _AutoRecordRuleEditScreenState
             '除外キーワードを含む番組は、条件に合っても録画しません。'
             '時間帯は開始時刻ちょうどを含み、終了時刻ちょうどは含みません。'
             '「1回だけ」は、予約できたら自動でルールを無効にします。'
-            '画質モードを指定しないときは DR で録画します。',
+            '画質モードを指定しないときは DR で録画します。'
+            '「この条件に合う番組」は、いまの条件に合う放送予定（始まっていない番組）を'
+            '表示します。すでに予約がある番組や、他のルール・予約と時間が重なる番組は、'
+            '実際のチェックで見送られることがあります。',
           ),
           const SizedBox(height: 24),
           FilledButton(onPressed: _save, child: const Text('保存')),

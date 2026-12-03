@@ -201,6 +201,43 @@ final autoRecordLogProvider =
       AutoRecordLogNotifier.new,
     );
 
+/// The newest check's outcome, kept whole (see
+/// AutoRecordCheckResult): the log says what happened
+/// line by line, but it is a rolling window over many
+/// checks — the viewer asking "what did the last
+/// check leave unrecorded, and what did it clash with"
+/// needs the one check's own tally, so each check
+/// replaces this wholesale. Null until a check has
+/// run (or the stored result no longer parses).
+class AutoRecordLastResultNotifier extends Notifier<AutoRecordCheckResult?> {
+  static const _key = 'auto_record_last_result';
+
+  @override
+  AutoRecordCheckResult? build() {
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final result = decodeAutoRecordCheckResult(await store.read(_key));
+      // A check that saved while this load was in
+      // flight has already put the newer result in
+      // state; the load only fills an empty state.
+      if (result != null && state == null) state = result;
+    });
+    return null;
+  }
+
+  Future<void> save(AutoRecordCheckResult result) async {
+    state = result;
+    await ref
+        .read(keyValueStoreProvider)
+        .write(_key, encodeAutoRecordCheckResult(result));
+  }
+}
+
+final autoRecordLastResultProvider =
+    NotifierProvider<AutoRecordLastResultNotifier, AutoRecordCheckResult?>(
+      AutoRecordLastResultNotifier.new,
+    );
+
 /// The tallies of one check run, for the rules
 /// screen's report.
 class AutoRecordRunSummary {
@@ -305,10 +342,18 @@ class AutoRecordChecker {
     }
     await _ref.read(autoPickMarksProvider.notifier).marksWhenLoaded();
     _running = true;
+    // The check's own instant, stamped on its stored
+    // result (see AutoRecordCheckResult): taken as the
+    // check starts, so a long check still reads as the
+    // moment the viewer — or the startup — set it off.
+    final checkedAt = DateTime.now();
     var reserved = 0;
     var conflicts = 0;
     var errors = 0;
     var auto = 0;
+    var alreadyReserved = 0;
+    var otherUnitReserved = 0;
+    final conflictItems = <AutoRecordCheckConflict>[];
     final logEntries = <AutoRecordLogEntry>[];
     // The units are checked one at a time, in
     // registration order (owner request 2026-11-27):
@@ -337,6 +382,9 @@ class AutoRecordChecker {
         conflicts += outcome.conflicts;
         errors += outcome.errors;
         auto += outcome.auto;
+        alreadyReserved += outcome.alreadyReserved;
+        otherUnitReserved += outcome.otherUnitReserved;
+        conflictItems.addAll(outcome.conflictItems);
         crossUnitKeys.addAll(outcome.reservedKeys);
         if (outcome.spentOnceRuleIds.isNotEmpty) {
           final notifier = _ref.read(autoRecordRulesProvider.notifier);
@@ -355,6 +403,27 @@ class AutoRecordChecker {
     } finally {
       _running = false;
     }
+    // The check ran: its outcome replaces the stored
+    // result wholesale (the newest check only — see
+    // AutoRecordCheckResult). The conflict list is
+    // capped for the store; the total beside it is
+    // not, so the count never understates.
+    await _ref
+        .read(autoRecordLastResultProvider.notifier)
+        .save(
+          AutoRecordCheckResult(
+            checkedAt: checkedAt,
+            reserved: reserved,
+            auto: auto,
+            errors: errors,
+            alreadyReserved: alreadyReserved,
+            otherUnitReserved: otherUnitReserved,
+            conflictTotal: conflictItems.length,
+            conflicts: conflictItems
+                .take(autoRecordCheckConflictCap)
+                .toList(),
+          ),
+        );
     await _ref.read(autoRecordLogProvider.notifier).addEntries(logEntries);
     return AutoRecordRunSummary(
       reserved: reserved,
@@ -367,9 +436,13 @@ class AutoRecordChecker {
   /// The outcome of one unit's check: the tallies,
   /// the programme keys this unit holds reserved
   /// afterwards (its own list plus what this check
-  /// created — the next unit's duplicate set), and
-  /// the one-shot rules this unit fired (the caller
-  /// switches them off before the next unit's turn).
+  /// created — the next unit's duplicate set), the
+  /// one-shot rules this unit fired (the caller
+  /// switches them off before the next unit's turn),
+  /// and the check result's raw material — the
+  /// conflicts with their other sides, and the two
+  /// duplicate kinds counted apart (see
+  /// AutoRecordCheckResult).
   Future<
     ({
       int reserved,
@@ -378,6 +451,9 @@ class AutoRecordChecker {
       int auto,
       Set<String> reservedKeys,
       List<String> spentOnceRuleIds,
+      List<AutoRecordCheckConflict> conflictItems,
+      int alreadyReserved,
+      int otherUnitReserved,
     })
   >
   _runForUnit(
@@ -448,6 +524,9 @@ class AutoRecordChecker {
         auto: 0,
         reservedKeys: <String>{},
         spentOnceRuleIds: const <String>[],
+        conflictItems: const <AutoRecordCheckConflict>[],
+        alreadyReserved: 0,
+        otherUnitReserved: 0,
       );
     }
 
@@ -463,6 +542,9 @@ class AutoRecordChecker {
         auto: 0,
         reservedKeys: <String>{},
         spentOnceRuleIds: const <String>[],
+        conflictItems: const <AutoRecordCheckConflict>[],
+        alreadyReserved: 0,
+        otherUnitReserved: 0,
       );
     }
     final unitKeys = <String>{
@@ -481,12 +563,40 @@ class AutoRecordChecker {
       now: now,
       externalReservedKeys: externalReservedKeys,
     );
-    conflicts += plan.skips
-        .where((s) => s.reason == AutoRecordSkipReason.conflict)
-        .length;
+    // The plan's skips, sorted into the check result's
+    // kinds at the very place the plan decided them:
+    // a conflict keeps the other side the plan named,
+    // a duplicate only counts — apart for this unit's
+    // own holdings and for the other units', so the
+    // two never blur into the conflicts (see
+    // AutoRecordCheckResult).
+    final conflictItems = <AutoRecordCheckConflict>[];
+    var alreadyReserved = 0;
+    var otherUnitReserved = 0;
     for (final skip in plan.skips) {
-      if (skip.reason == AutoRecordSkipReason.conflict) {
-        log(AutoRecordLogKind.conflict, skip.hit, rules[skip.ruleIndex]);
+      switch (skip.reason) {
+        case AutoRecordSkipReason.conflict:
+          conflicts++;
+          log(AutoRecordLogKind.conflict, skip.hit, rules[skip.ruleIndex]);
+          conflictItems.add(
+            AutoRecordCheckConflict(
+              title: skip.hit.event.title ?? '',
+              channelName: skip.hit.channelName,
+              start: skip.hit.event.start,
+              end: skip.hit.event.end,
+              ruleText: autoRecordRuleText(rules[skip.ruleIndex]),
+              opponentTitle: skip.opponentTitle ?? '',
+              opponentStart: skip.opponentStart ?? skip.hit.event.start,
+              opponentEnd: skip.opponentEnd ?? skip.hit.event.end,
+              regName: reg.friendlyName,
+            ),
+          );
+        case AutoRecordSkipReason.alreadyReserved:
+          if (skip.onOtherUnit) {
+            otherUnitReserved++;
+          } else {
+            alreadyReserved++;
+          }
       }
     }
 
@@ -523,8 +633,27 @@ class AutoRecordChecker {
           candidate,
         );
         if (deviceConflicts.isNotEmpty) {
+          // A conflict the unit itself reported at
+          // create time — something was reserved
+          // between the plan and now. It is a skip of
+          // the same kind, and the unit's own answer
+          // names the other side.
           conflicts++;
           log(AutoRecordLogKind.conflict, hit, rules[action.ruleIndex]);
+          final opponent = deviceConflicts.first;
+          conflictItems.add(
+            AutoRecordCheckConflict(
+              title: event.title ?? '',
+              channelName: hit.channelName,
+              start: event.start,
+              end: event.end,
+              ruleText: autoRecordRuleText(rules[action.ruleIndex]),
+              opponentTitle: opponent.title ?? '',
+              opponentStart: opponent.start,
+              opponentEnd: opponent.end,
+              regName: reg.friendlyName,
+            ),
+          );
           continue;
         }
         final createdId = await services.schedules.createSchedule(candidate);
@@ -596,6 +725,9 @@ class AutoRecordChecker {
       auto: auto,
       reservedKeys: unitKeys,
       spentOnceRuleIds: spentOnceRuleIds,
+      conflictItems: conflictItems,
+      alreadyReserved: alreadyReserved,
+      otherUnitReserved: otherUnitReserved,
     );
   }
 

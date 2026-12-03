@@ -38,6 +38,11 @@ const _channel = Channel(
 class _FakeSchedules implements ScheduleService {
   final List<RecordSchedule> items = [];
   final List<NewRecordSchedule> created = [];
+
+  /// What checkConflicts answers: empty (no conflict)
+  /// unless a test stages the unit reporting one at
+  /// create time.
+  List<RecordSchedule> deviceConflicts = const [];
   int _nextId = 200;
 
   @override
@@ -79,7 +84,7 @@ class _FakeSchedules implements ScheduleService {
   @override
   Future<List<RecordSchedule>> checkConflicts(
     NewRecordSchedule candidate,
-  ) async => const [];
+  ) async => deviceConflicts;
 }
 
 /// A service the checker never calls; any call is a
@@ -482,5 +487,185 @@ void main() {
     expect(schedules.created, hasLength(1));
     expect(schedules.created.single.channel.broadcastingType, 4);
     expect(schedules.created.single.channel.serviceId, 240);
+  });
+
+  // ---- The stored check result (owner request
+  // 2026-12-03): what a check left unrecorded, and
+  // what it clashed with, survives the check itself
+  // in autoRecordLastResultProvider — the conflicts in
+  // full, the two duplicate kinds as counts apart
+  // from them. ----
+
+  RecordSchedule standingReservation({
+    required DateTime start,
+    required int minutes,
+    int serviceId = 200,
+    String title = '先約の番組',
+  }) => RecordSchedule(
+    id: 'standing-$serviceId',
+    start: start,
+    durationSeconds: minutes * 60,
+    conditionId: '1',
+    channel: ScheduleChannel(
+      broadcastingType: 2,
+      channelType: 2,
+      serviceId: serviceId,
+    ),
+    desiredQualityMode: 100,
+    desiredMatchingId: '',
+    reservationCreatorId: '2000',
+    priorityFlag: 0,
+    recordDestinationId: 'HDD',
+    title: title,
+  );
+
+  EpgGuide oneEventGuide(DateTime start) => EpgGuide(
+    broadcastingType: 2,
+    services: [
+      EpgServiceGuide(
+        channel: _channel,
+        events: [
+          EpgEvent(
+            eventId: 42,
+            start: start,
+            duration: const Duration(minutes: 60),
+            title: 'アニメ番組',
+          ),
+        ],
+      ),
+    ],
+  );
+
+  test('a clean check stores its reservations and no conflicts', () async {
+    final container = makeContainer();
+    addTearDown(container.dispose);
+    await seedRules();
+    final summary = await container.read(autoRecordCheckerProvider).run();
+    expect(summary.reserved, 1);
+    final result = container.read(autoRecordLastResultProvider);
+    expect(result, isNotNull);
+    expect(result!.reserved, 1);
+    expect(result.conflictTotal, 0);
+    expect(result.conflicts, isEmpty);
+    expect(result.alreadyReserved, 0);
+    expect(result.otherUnitReserved, 0);
+  });
+
+  test('a plan conflict is stored with its other side', () async {
+    final start = DateTime.now().add(const Duration(days: 1));
+    final container = makeContainer(terrestrialGuide: oneEventGuide(start));
+    addTearDown(container.dispose);
+    await seedRules();
+    schedules.items.add(
+      standingReservation(
+        start: start.add(const Duration(minutes: 15)),
+        minutes: 30,
+      ),
+    );
+    final summary = await container.read(autoRecordCheckerProvider).run();
+    expect(summary.reserved, 0);
+    expect(summary.conflicts, 1);
+    final result = container.read(autoRecordLastResultProvider);
+    expect(result, isNotNull);
+    expect(result!.reserved, 0);
+    expect(result.alreadyReserved, 0);
+    expect(result.otherUnitReserved, 0);
+    expect(result.conflictTotal, 1);
+    final item = result.conflicts.single;
+    expect(item.title, 'アニメ番組');
+    expect(item.channelName, 'テスト放送');
+    expect(item.start, start);
+    expect(item.end, start.add(const Duration(minutes: 60)));
+    expect(item.ruleText, 'キーワード「アニメ」');
+    expect(item.opponentTitle, '先約の番組');
+    expect(item.opponentStart, start.add(const Duration(minutes: 15)));
+    expect(item.opponentEnd, start.add(const Duration(minutes: 45)));
+    expect(item.regName, 'nasne');
+    // The store itself carries it: a fresh decode of
+    // what the check wrote reads the same.
+    final stored = decodeAutoRecordCheckResult(
+      await keyValues.read('auto_record_last_result'),
+    );
+    expect(stored?.conflicts.single.opponentTitle, '先約の番組');
+  });
+
+  test('a duplicate is stored apart from the conflicts', () async {
+    final start = DateTime.now().add(const Duration(days: 1));
+    final container = makeContainer(terrestrialGuide: oneEventGuide(start));
+    addTearDown(container.dispose);
+    await seedRules();
+    schedules.items.add(
+      standingReservation(start: start, minutes: 60, serviceId: 100),
+    );
+    final summary = await container.read(autoRecordCheckerProvider).run();
+    expect(summary.reserved, 0);
+    expect(summary.conflicts, 0);
+    final result = container.read(autoRecordLastResultProvider);
+    expect(result, isNotNull);
+    expect(result!.alreadyReserved, 1);
+    expect(result.otherUnitReserved, 0);
+    expect(result.conflictTotal, 0);
+    expect(result.conflicts, isEmpty);
+  });
+
+  test('a conflict the unit reports at create time is stored too', () async {
+    final start = DateTime.now().add(const Duration(days: 1));
+    final container = makeContainer(terrestrialGuide: oneEventGuide(start));
+    addTearDown(container.dispose);
+    await seedRules();
+    schedules.deviceConflicts = [
+      standingReservation(
+        start: start.add(const Duration(minutes: 30)),
+        minutes: 60,
+        title: '端末の先約',
+      ),
+    ];
+    final summary = await container.read(autoRecordCheckerProvider).run();
+    expect(summary.reserved, 0);
+    expect(summary.conflicts, 1);
+    expect(schedules.created, isEmpty);
+    final result = container.read(autoRecordLastResultProvider);
+    expect(result, isNotNull);
+    expect(result!.conflictTotal, 1);
+    final item = result.conflicts.single;
+    expect(item.title, 'アニメ番組');
+    expect(item.opponentTitle, '端末の先約');
+    expect(item.opponentStart, start.add(const Duration(minutes: 30)));
+    expect(item.opponentEnd, start.add(const Duration(minutes: 90)));
+  });
+
+  test('two units: a duplicate on the other unit is stored apart', () async {
+    final start = DateTime.now().add(const Duration(days: 1));
+    final guide = guideWith([(_channel, start, 'アニメ番組', 42)]);
+    final container = makeTwoUnitContainer(guide1: guide, guide2: guide);
+    addTearDown(container.dispose);
+    await seedRules();
+    final summary = await container.read(autoRecordCheckerProvider).run();
+    expect(summary.reserved, 1);
+    final result = container.read(autoRecordLastResultProvider);
+    expect(result, isNotNull);
+    expect(result!.reserved, 1);
+    // Reserved on the first unit, a duplicate on the
+    // second: counted as the other-unit kind, never
+    // as a conflict and never as this unit's own.
+    expect(result.otherUnitReserved, 1);
+    expect(result.alreadyReserved, 0);
+    expect(result.conflictTotal, 0);
+    expect(result.conflicts, isEmpty);
+  });
+
+  test('a check that never runs leaves the stored result alone', () async {
+    final container = makeContainer();
+    addTearDown(container.dispose);
+    final old = encodeAutoRecordCheckResult(
+      AutoRecordCheckResult(checkedAt: DateTime(2026, 1, 1), reserved: 9),
+    );
+    await keyValues.write('auto_record_last_result', old);
+    // No rules seeded: the check has nothing to do
+    // and does not run, so it must not replace the
+    // stored result with an empty one.
+    final summary = await container.read(autoRecordCheckerProvider).run();
+    expect(summary.didAnything, isFalse);
+    expect(await keyValues.read('auto_record_last_result'), old);
   });
 }

@@ -19,6 +19,16 @@
 /// are debounced — a burst of typing applies one search
 /// when it settles, not a full rescan per character.
 ///
+/// Under the genre filter, a handover button carries
+/// the search's conditions into a new auto record rule
+/// (owner request 2026-12-03): the keyword and genre in
+/// effect open the rule editor as its starting
+/// conditions, whose match preview then shows the same
+/// programmes the search found. The button is inert
+/// until the search has a condition — a rule with
+/// neither a keyword nor a genre would be unconfigured
+/// and claim nothing.
+///
 /// A right click (desktop) or a long press (touch) on a
 /// result row opens that programme's menu — the guide
 /// tile's menu, same items in the same words (see
@@ -51,6 +61,7 @@ import '../app/bs_epg_providers.dart';
 import '../app/cs_epg_providers.dart';
 import '../app/state.dart';
 import '../core/core.dart';
+import 'auto_record_screen.dart';
 import 'epg_menu_policy.dart';
 import 'epg_reserved.dart';
 import 'epg_screen.dart';
@@ -113,6 +124,27 @@ class _EpgSearchScreenState extends ConsumerState<EpgSearchScreen> {
       _query = '';
       _appliedQuery = '';
     });
+  }
+
+  /// Opens the auto record rule editor with the
+  /// search's conditions carried over (owner request
+  /// 2026-12-03): the applied keyword — the one the
+  /// results on screen reflect — and the genre in
+  /// effect become the new rule's starting conditions,
+  /// and the editor's match preview shows at once
+  /// what the search found. The rule itself is the
+  /// viewer's to save there; nothing is registered
+  /// from here.
+  void _openRuleEditor(int? genreLevel1) {
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => AutoRecordRuleEditScreen(
+          initialKeyword: _appliedQuery.trim(),
+          initialGenreLevel1: genreLevel1,
+        ),
+      ),
+    );
   }
 
   /// Records a result row's programme from its menu:
@@ -214,6 +246,23 @@ class _EpgSearchScreenState extends ConsumerState<EpgSearchScreen> {
                   ),
                 ),
               ],
+            ),
+          ),
+          // The handover to おまかせ録画 (owner request
+          // 2026-12-03): offered once the search has a
+          // condition to carry — the same "searched"
+          // test that drives the results — and inert
+          // before that, since a rule with neither a
+          // keyword nor a genre would be unconfigured.
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: searched ? () => _openRuleEditor(genre) : null,
+                icon: const Icon(Icons.playlist_add),
+                label: const Text('この条件でおまかせ録画を作る'),
+              ),
             ),
           ),
           const Divider(height: 1),

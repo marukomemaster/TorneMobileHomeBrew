@@ -1,11 +1,13 @@
 package com.markun.tmhb
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -13,6 +15,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.util.Rational
 import android.view.WindowManager
 import android.system.ErrnoException
 import android.system.Os
@@ -39,6 +42,7 @@ class MainActivity : FlutterActivity() {
     private var pendingDownloadsScanResult: MethodChannel.Result? = null
     private var pendingLogExportFiles: List<Map<String, Any>>? = null
     private var pendingLogExportResult: MethodChannel.Result? = null
+    private var pipChannel: MethodChannel? = null
     private var akeEventSink: EventChannel.EventSink? = null
     private val akeConnections = mutableMapOf<Int, AkeSocketConnection>()
     private val akeExecutor = Executors.newCachedThreadPool()
@@ -182,6 +186,21 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        // Kept in a field, not a local: the activity's
+        // PiP callback below reports mode changes back
+        // over this same channel.
+        pipChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            PICTURE_IN_PICTURE_CHANNEL,
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isSupported" -> result.success(isPictureInPictureSupported())
+                    "enter" -> result.success(enterPictureInPicture())
+                    else -> result.notImplemented()
+                }
+            }
+        }
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, AKE_SOCKET_EVENTS_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -254,6 +273,62 @@ class MainActivity : FlutterActivity() {
     private fun isResidentServiceRunning(): Boolean =
         getSharedPreferences(RESIDENT_PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(RESIDENT_RUNNING_KEY, false)
+
+    // Picture-in-Picture (owner request 2026-12-03): the
+    // portrait live layout's PinP button asks over the
+    // bridge to shrink the activity into a floating
+    // window, and the platform reports the mode going on
+    // and off through onPictureInPictureModeChanged
+    // below, so the Dart side can drop its panels while
+    // the window is picture-only and restore them on the
+    // way back. Entry is button-started only; nothing
+    // here auto-enters on the home button.
+    //
+    // PiP exists from API 26 and only where the device
+    // advertises the feature (phones; TV devices do
+    // not). Both conditions are checked before any
+    // PiP-only API is touched — the params builder and
+    // the mode entry are API 26 surface — and a refusal
+    // (the activity not in a state to enter, a vendor
+    // denial) answers a plain false, never an exception
+    // the Dart side must expect. The manifest declaration
+    // that lets the platform honour the request lives in
+    // the standard flavor's overlay (src/standard), so
+    // the TV edition's build does not declare PiP even
+    // though this bridge is compiled into it; the
+    // feature check is what answers false there.
+    private fun isPictureInPictureSupported(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun enterPictureInPicture(): Boolean {
+        if (!isPictureInPictureSupported()) return false
+        return try {
+            val params = PictureInPictureParams.Builder()
+                // The broadcast picture's shape: the same
+                // 16:9 stage the portrait layout puts it on.
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            enterPictureInPictureMode(params)
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    // The mode callback's two-argument form is API 26
+    // surface like the rest of PiP; on the older systems
+    // the TV flavor still runs on, the platform simply
+    // never dispatches it.
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pipChannel?.invokeMethod(
+            "onPictureInPictureModeChanged",
+            isInPictureInPictureMode,
+        )
+    }
 
     // SSDP M-SEARCH responses arrive as Wi-Fi multicast; without this
     // lock the driver may filter them out (plan 17).
@@ -585,6 +660,7 @@ class MainActivity : FlutterActivity() {
         private const val CREDENTIAL_DOWNLOADS_CHANNEL = "com.markun.tmhb/credential_downloads"
         private const val EXTERNAL_BROWSER_CHANNEL = "com.markun.tmhb/external_browser"
         private const val REMOTE_CAST_RESIDENT_CHANNEL = "com.markun.tmhb/remote_cast_resident"
+        private const val PICTURE_IN_PICTURE_CHANNEL = "com.markun.tmhb/picture_in_picture"
         private const val RESIDENT_SERVICE_CLASS = "com.markun.tmhb.RemoteCastResidentService"
         private const val RESIDENT_PREFS_NAME = "tmhb_remote_cast_resident"
         private const val RESIDENT_RUNNING_KEY = "running"

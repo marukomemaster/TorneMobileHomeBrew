@@ -75,6 +75,7 @@ import 'epg_subchannel_visibility.dart';
 import 'format.dart';
 import 'live_menu_policy.dart';
 import 'playback_launcher.dart';
+import 'player_portrait_policy.dart';
 import 'player_record_policy.dart';
 import 'player_screen.dart';
 import 'remote_cast_screen.dart';
@@ -953,6 +954,11 @@ Future<void> startLiveChannelViewing({
         zapTargets: zap?.targets,
         zapIndex: zap?.index ?? 0,
         zapReg: reg,
+        liveProgramme: _liveProgrammeQueryFor(
+          ref: ref,
+          reg: reg,
+          channel: channel,
+        ),
       );
     },
     unsupportedSubject: 'TV視聴',
@@ -968,7 +974,9 @@ Future<void> startLiveChannelViewing({
 /// each with the start the viewing runs, at [useMobile]'s
 /// quality, its broadcast identity for the player's
 /// channel panel (logo and number, owner request
-/// 2026-12-02), and the index of [channel] among them. Null
+/// 2026-12-02) and the portrait panel's cast button
+/// (the full broadcast triple, 2026-12-03), and the index
+/// of [channel] among them. Null
 /// when the channel list is not at hand (its fetch has
 /// not landed) or the band offers no second playable
 /// channel: the player then keeps its plain title and
@@ -1010,9 +1018,12 @@ Future<void> startLiveChannelViewing({
           start: () => engine.startLivePlayback(c, res),
           broadcastingType: _liveBroadcastingType(c),
           serviceId: c.serviceId,
+          networkId: c.networkId,
+          transportStreamId: c.transportStreamId,
           record: actions?.record,
           programmeState: actions?.programmeState,
           stopProgramme: actions?.stopProgramme,
+          programme: _liveProgrammeQueryFor(ref: ref, reg: reg, channel: c),
         ),
       );
     }
@@ -1114,6 +1125,83 @@ Future<({Channel channel, EpgEvent event})?> _onAirProgramme({
   final event = onAirEvent(service.events, DateTime.now());
   if (event == null) return null;
   return (channel: service.channel, event: event);
+}
+
+/// The programme now on air on [channel], with the one
+/// that follows it, for the player's portrait layout
+/// (user-fork addition, 2026-12-03): the on-air event
+/// resolved in the guide the record action's way (see
+/// [_onAirProgramme]), plus its successor in the same
+/// service (see player_portrait_policy). Null when the
+/// guide cannot be fetched, has no such service, or no
+/// event in it is on air — the panel then shows the
+/// channel alone.
+Future<PlayerLiveProgramme?> _liveProgrammeInfo({
+  required WidgetRef ref,
+  required RegisteredNasne reg,
+  required LiveChannel channel,
+  required int broadcastingType,
+}) async {
+  final EpgGuide guide;
+  try {
+    guide = await ref.read(
+      (switch (broadcastingType) {
+        bsBroadcastingType => bsEpgGuideProvider(reg),
+        csBroadcastingType => csEpgGuideProvider(reg),
+        _ => epgGuideProvider(reg),
+      }).future,
+    );
+  } catch (e) {
+    ref.read(diagLogProvider)(
+      DiagCategory.ui,
+      'live: programme guide fetch for the portrait panel failed: $e',
+    );
+    return null;
+  }
+  final service = guideServiceForLiveChannel(
+    guide,
+    networkId: channel.networkId,
+    transportStreamId: channel.transportStreamId,
+    serviceId: channel.serviceId,
+  );
+  if (service == null) return null;
+  final event = onAirEvent(service.events, DateTime.now());
+  if (event == null) return null;
+  return PlayerLiveProgramme.fromEvents(
+    channel: service.channel,
+    current: event,
+    next: nextLiveEvent(service.events, event),
+  );
+}
+
+/// The portrait panel's programme query for [channel]
+/// (user-fork addition, 2026-12-03): a closure over
+/// [_liveProgrammeInfo] for the channel, or null where
+/// the channel cannot be resolved in the guide — it
+/// carries no full broadcast identity, or its band has
+/// no guide side. Display only: unlike the programme
+/// actions (see [_liveProgrammeActionsFor]), every
+/// guided band serves, CS included — the guide the
+/// panel reads from has a CS side, and nothing is
+/// reserved through this path.
+Future<PlayerLiveProgramme?> Function()? _liveProgrammeQueryFor({
+  required WidgetRef ref,
+  required RegisteredNasne reg,
+  required LiveChannel channel,
+}) {
+  final broadcastingType = _liveBroadcastingType(channel);
+  if (broadcastingType == null ||
+      channel.networkId == null ||
+      channel.transportStreamId == null ||
+      channel.serviceId == null) {
+    return null;
+  }
+  return () => _liveProgrammeInfo(
+    ref: ref,
+    reg: reg,
+    channel: channel,
+    broadcastingType: broadcastingType,
+  );
 }
 
 /// Creates the reservation for a programme-guide

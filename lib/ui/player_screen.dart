@@ -202,17 +202,23 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../app/bs_epg_providers.dart';
 import '../app/cs_epg_providers.dart';
 import '../app/mpv_compat.dart';
+import '../app/picture_in_picture.dart';
 import '../app/providers.dart';
+import '../app/remote_cast_providers.dart';
 import '../app/state.dart';
 import '../app/variant.dart';
 import '../core/core.dart';
 import 'player_cache_policy.dart';
+import 'player_channel_strip.dart';
+import 'player_channel_strip_policy.dart';
 import 'player_chapter_policy.dart';
 import 'player_cm_autoskip_policy.dart';
 import 'player_dialogue_policy.dart';
 import 'player_error_policy.dart';
 import 'player_hwdec_policy.dart';
 import 'player_next_episode_policy.dart';
+import 'player_portrait_panel.dart';
+import 'player_portrait_policy.dart';
 import 'player_volume_policy.dart';
 import 'player_record_policy.dart';
 import 'player_record_switch_policy.dart';
@@ -226,6 +232,7 @@ import 'player_track_policy.dart';
 import 'player_tv_controls.dart';
 import 'player_tv_controls_policy.dart';
 import 'player_zap_policy.dart';
+import 'remote_cast_screen.dart';
 import 'torne_style_policy.dart';
 import 'widgets.dart';
 
@@ -242,9 +249,12 @@ class PlayerZapTarget {
     required this.start,
     this.broadcastingType,
     this.serviceId,
+    this.networkId,
+    this.transportStreamId,
     this.record,
     this.programmeState,
     this.stopProgramme,
+    this.programme,
   });
 
   /// Display name: the channel's name, as the player's
@@ -267,6 +277,18 @@ class PlayerZapTarget {
   /// column as its resolved neighbours.
   final int? broadcastingType;
   final int? serviceId;
+
+  /// The rest of the channel's broadcast triple (user-fork
+  /// addition, 2026-12-03): the network id and transport
+  /// stream id beside [serviceId] — what remote playback's
+  /// play-live command names the channel by, the identity
+  /// the channel detail's TVで再生 sends (see
+  /// remote_cast_screen.dart). Null on the same terms as
+  /// [serviceId]: the channel carried no broadcast
+  /// identity, and the portrait panel then offers no cast
+  /// button while this channel is being watched.
+  final int? networkId;
+  final int? transportStreamId;
 
   /// Records the programme now on air on this channel
   /// (user-fork addition, 2026-11-26): the live side's
@@ -303,6 +325,19 @@ class PlayerZapTarget {
   /// player's confirmation, and answers what the attempt
   /// came to (see player_record_policy).
   final Future<LiveRecordStopResult> Function()? stopProgramme;
+
+  /// The programme now on air on this channel, with
+  /// the one that follows it (user-fork addition,
+  /// 2026-12-03): resolved by the live side in the
+  /// programme guide, the record action's own way, and
+  /// read by the portrait live layout for its programme
+  /// block and detail section (see
+  /// player_portrait_policy). Null where the channel
+  /// cannot be resolved in the guide — it carries no
+  /// broadcast identity, or its band has no guide side:
+  /// the panel then shows the channel alone. Display
+  /// only; nothing about a reservation runs through it.
+  final Future<PlayerLiveProgramme?> Function()? programme;
 }
 
 /// A recording the viewer can move to from inside the
@@ -590,6 +625,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.zapTargets,
     this.zapIndex = 0,
     this.zapReg,
+    this.liveProgramme,
     this.recordTargets,
     this.recordIndex = 0,
   });
@@ -672,6 +708,16 @@ class PlayerScreen extends ConsumerStatefulWidget {
   /// panel's classic icon rows.
   final RegisteredNasne? zapReg;
 
+  /// Where the portrait live layout's programme comes
+  /// from when the viewing carries no zap targets
+  /// (user-fork addition, 2026-12-03): the opened
+  /// channel's on-air programme, resolved by the live
+  /// side like a zap target's own (see
+  /// [PlayerZapTarget.programme]). With zap targets the
+  /// targets' callbacks serve instead, so the programme
+  /// follows a channel switch.
+  final Future<PlayerLiveProgramme?> Function()? liveProgramme;
+
   /// The recordings the viewer can move between without
   /// leaving the player (recordings only; user-fork
   /// addition, 2026-11-26): the playable titles of the
@@ -718,6 +764,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// answer pointer events only, so a remote can neither
   /// raise them nor focus their buttons.
   late final bool _tvVariant;
+
+  /// Whether the platform offers picture-in-picture to
+  /// this screen (user-fork addition, 2026-12-03): asked
+  /// of the PiP bridge once at open on the standard
+  /// Android edition and handed to the portrait panel,
+  /// whose PinP button stands only while this is true.
+  /// The TV variant and every other platform never ask
+  /// and keep it false (see app/picture_in_picture.dart).
+  bool _pipSupported = false;
 
   /// Whether this screen has already asked for the TV
   /// variant's automatic fullscreen entry (owner request
@@ -987,6 +1042,35 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// being watched.
   int _programmeStateTicket = 0;
 
+  /// The programme now on air on the channel being
+  /// watched, as the current channel's programme query
+  /// last reported it (user-fork addition, 2026-12-03):
+  /// the portrait live layout's programme block and
+  /// detail section render from it. Asked when the
+  /// screen opens, when a channel switch lands, and
+  /// again when the standing programme's end passes
+  /// (see _refreshLiveProgramme).
+  PlayerLiveProgramme? _liveProgramme;
+
+  /// The ticket of the newest programme query: the
+  /// guard [_programmeStateTicket] keeps, for the same
+  /// reason — a late answer must not overwrite the
+  /// programme of the channel now being watched.
+  int _liveProgrammeTicket = 0;
+
+  /// Fires when the watched programme's end passes, so
+  /// its successor takes the portrait panel over without
+  /// the viewer touching anything. Cancelled on a
+  /// channel switch and on leaving.
+  Timer? _liveProgrammeTimer;
+
+  /// The video's state key (user-fork addition,
+  /// 2026-12-03): the portrait panel's fullscreen button
+  /// enters the video's own fullscreen through it, the
+  /// same fullscreen the controls' button enters from
+  /// inside.
+  final _videoStateKey = GlobalKey<VideoState>();
+
   /// Whether channel movement is offered (see
   /// player_zap_policy).
   bool get _canZap =>
@@ -1053,6 +1137,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     return targets[_zapIndex].programmeState;
   }
 
+  /// The programme query of the channel being watched
+  /// (see [PlayerZapTarget.programme]), read from the
+  /// zap index as it stands, like the record action
+  /// beside it. Without zap targets, the screen's own
+  /// query for the opened channel serves (see
+  /// [PlayerScreen.liveProgramme]).
+  Future<PlayerLiveProgramme?> Function()? get _currentProgrammeQuery {
+    final targets = widget.zapTargets;
+    if (targets == null) return widget.liveProgramme;
+    if (_zapIndex < 0 || _zapIndex >= targets.length) return null;
+    return targets[_zapIndex].programme;
+  }
+
   /// The stop action of the channel being watched (see
   /// [PlayerZapTarget.stopProgramme]), read from the zap
   /// index as it stands, like the record action.
@@ -1117,6 +1214,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     super.initState();
     _diag = ref.read(diagLogProvider);
     _tvVariant = ref.read(appVariantProvider).isTv;
+    if (Platform.isAndroid && !_tvVariant) {
+      unawaited(_resolvePipSupport());
+    }
     _session = widget.session;
     _initialStart = widget.initialStart;
     _resumeSink = widget.onResumePosition;
@@ -1339,6 +1439,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     // viewing without a state query — recordings — simply
     // keeps the empty state.
     unawaited(_refreshProgrammeState());
+    // The portrait panel's programme (user-fork
+    // addition, 2026-12-03): asked for as the screen
+    // opens, like the reservation state beside it.
+    unawaited(_refreshLiveProgramme());
   }
 
   void _onStartTimeout() {
@@ -1687,6 +1791,58 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     setState(() => _programmeState = result);
   }
 
+  /// Asks the channel being watched for the programme
+  /// now on air and holds the answer in [_liveProgramme]
+  /// (user-fork addition, 2026-12-03). Runs when the
+  /// screen opens, when a channel switch lands, and when
+  /// the standing programme's end passes. A channel
+  /// carrying no query clears the programme. A late
+  /// answer — a newer query started, or the viewer
+  /// zapped on — is dropped, the guard
+  /// [_refreshProgrammeState] keeps for its own query.
+  Future<void> _refreshLiveProgramme() async {
+    final query = _currentProgrammeQuery;
+    if (query == null) {
+      _liveProgrammeTimer?.cancel();
+      if (_liveProgramme != null && mounted) {
+        setState(() => _liveProgramme = null);
+      }
+      return;
+    }
+    final ticket = ++_liveProgrammeTicket;
+    final index = _zapIndex;
+    PlayerLiveProgramme? result;
+    try {
+      result = await query();
+    } catch (e) {
+      _diag(DiagCategory.playback, 'player: programme query failed: $e');
+      result = null;
+    }
+    if (!mounted || ticket != _liveProgrammeTicket || index != _zapIndex) {
+      return;
+    }
+    setState(() => _liveProgramme = result);
+    _scheduleLiveProgrammeRefresh(result);
+  }
+
+  /// Schedules the next programme query for the moment
+  /// the standing programme ends, plus a small grace
+  /// for the guide to turn over: the portrait panel then
+  /// takes the successor over on its own. No programme —
+  /// nothing to follow; the next open or channel switch
+  /// asks again.
+  void _scheduleLiveProgrammeRefresh(PlayerLiveProgramme? programme) {
+    _liveProgrammeTimer?.cancel();
+    if (programme == null) return;
+    final delay =
+        programme.end.difference(DateTime.now()) +
+        const Duration(seconds: 5);
+    _liveProgrammeTimer = Timer(
+      delay.isNegative ? const Duration(seconds: 5) : delay,
+      () => unawaited(_refreshLiveProgramme()),
+    );
+  }
+
   /// Shows the band's channels as a menu at [position]
   /// and zaps to the picked one. The channel being
   /// watched carries the check, the same mark the speed
@@ -1815,6 +1971,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _watchdog?.cancel();
     _watchdog = Timer(startTimeout, _onStartTimeout);
     _stallTimer?.cancel();
+    _liveProgrammeTimer?.cancel();
     _playing = false;
     _playingNow = false;
     _completed = false;
@@ -1824,6 +1981,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _interrupted = false;
       _interruptDetail = null;
       _error = null;
+      _liveProgramme = null;
       _tracks = const Tracks();
       _selectedTrack = const Track();
     });
@@ -1844,6 +2002,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     // reservation state: ask for it, so the record
     // controls follow the switch.
     unawaited(_refreshProgrammeState());
+    // And its own programme for the portrait panel.
+    unawaited(_refreshLiveProgramme());
   }
 
   /// Switches playback to the recording at [index], in
@@ -2935,6 +3095,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       [
         (name: 'watchdog', run: () => _watchdog?.cancel()),
         (name: 'stall timer', run: () => _stallTimer?.cancel()),
+        (
+          name: 'programme timer',
+          run: () => _liveProgrammeTimer?.cancel(),
+        ),
         (name: 'long-press timer', run: () => _zapLongPressTimer?.cancel()),
         (name: 'wakelock', run: () => _wakelockSession.release()),
         (
@@ -3041,8 +3205,49 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     // an ancestor has consumed the padding form.
     final bottomViewPadding = MediaQuery.viewPaddingOf(context).bottom;
     final showListPanel = _listPanelVisible && (_canZap || _canSwitchRecords);
+    // The portrait live layout (user-fork addition,
+    // 2026-12-03; see player_portrait_policy): an
+    // Android phone held upright gives the picture a
+    // 16:9 stage and the room below to the portrait
+    // panel. Read at build time, so a rotation follows
+    // on its own. The list panel keeps the body it
+    // already has (the list is the room below there),
+    // and the start error keeps its full-body message.
+    final portraitLive =
+        usePortraitLiveLayout(
+          live: widget.live,
+          tvVariant: _tvVariant,
+          isAndroid: Platform.isAndroid,
+          portrait: MediaQuery.orientationOf(context) == Orientation.portrait,
+        ) &&
+        _error == null;
+    // Picture-in-picture (user-fork addition,
+    // 2026-12-03): while the activity floats as the PiP
+    // window, the screen is the picture alone — no app
+    // bar, no panels — and coming back restores the
+    // layout the gate below computes. The platform
+    // reports the mode over the PiP bridge; the state
+    // lives in inPictureInPictureProvider (see
+    // app/picture_in_picture.dart).
+    final inPictureInPicture = ref.watch(inPictureInPictureProvider);
+    // The all-channel programme strip (user-fork
+    // addition, 2026-12-03; see
+    // player_channel_strip_policy): overlaid on the
+    // picture while the controls are up, on the terms
+    // the policy states — never beside the standing
+    // channel panel, never in the PiP window, never
+    // under the interruption banner, and not on the TV
+    // variant, whose remote-driven controls keep their
+    // own channel movement.
+    final showChannelStrip = useChannelStrip(
+      canZap: _canZap,
+      tvVariant: _tvVariant,
+      listPanelShown: showListPanel,
+      inPictureInPicture: inPictureInPicture,
+      interrupted: _interrupted,
+    );
     return Scaffold(
-      appBar: AppBar(
+      appBar: inPictureInPicture ? null : AppBar(
         title: _canZap ? _buildZapTitle(context) : Text(_displayTitle),
         actions: [
           if (_canZap || _canSwitchRecords)
@@ -3108,13 +3313,204 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             ),
         ],
       ),
-      body: showListPanel
+      body: inPictureInPicture
+          ? _buildViewingArea(bottomViewPadding)
+          : showListPanel
           ? _bodyWithPanel(
-              _buildViewingArea(bottomViewPadding),
+              _buildViewingArea(
+                bottomViewPadding,
+                showChannelStrip: showChannelStrip,
+              ),
               _canZap ? _buildChannelPanel() : _buildRecordPanel(),
             )
-          : _buildViewingArea(bottomViewPadding),
+          : portraitLive
+          ? _buildPortraitBody(
+              bottomViewPadding,
+              showChannelStrip: showChannelStrip,
+            )
+          : _buildViewingArea(
+              bottomViewPadding,
+              showChannelStrip: showChannelStrip,
+            ),
     );
+  }
+
+  /// The portrait live layout's body (user-fork
+  /// addition, 2026-12-03): the viewing area on a 16:9
+  /// stage at the top — the same area, pointer listener
+  /// and all, so the right-click / long-press channel
+  /// menu keeps working — and the portrait panel in the
+  /// room below it. The panel's buttons are this
+  /// screen's own actions and state, handed over as
+  /// values and callbacks (see player_portrait_panel).
+  Widget _buildPortraitBody(
+    double bottomViewPadding, {
+    required bool showChannelStrip,
+  }) {
+    final targets = widget.zapTargets;
+    final zapTarget =
+        targets != null && _zapIndex >= 0 && _zapIndex < targets.length
+        ? targets[_zapIndex]
+        : null;
+    // The portrait panel's cast offer, on the detail
+    // screens' standing terms (see remote_cast_screen):
+    // the sender runs here, a TV is registered, and the
+    // channel being watched carries the broadcast triple
+    // the play-live command names it by. Judged at build
+    // time from the zap target the viewer stands on, so
+    // the offer — and the command a press sends — follows
+    // a zap to the new channel.
+    final castCommand = _portraitCastCommand(zapTarget);
+    final castOffered =
+        castCommand != null &&
+        ref.watch(remoteCastSenderEnabledProvider) &&
+        ref.watch(remoteCastTargetProvider) != null;
+    return Column(
+      children: [
+        AspectRatio(
+          aspectRatio: 16 / 9,
+          child: _buildViewingArea(
+            bottomViewPadding,
+            showChannelStrip: showChannelStrip,
+          ),
+        ),
+        Expanded(
+          child: PlayerPortraitPanel(
+            reg: widget.zapReg,
+            channelName: zapTarget?.name ?? _displayTitle,
+            broadcastingType: zapTarget?.broadcastingType,
+            serviceId: zapTarget?.serviceId,
+            channelNumber: null,
+            programme: _liveProgramme,
+            playingStream: _player.stream.playing,
+            initialPlaying: _playingNow,
+            bufferStream: _player.stream.buffer,
+            initialBuffer: _player.state.buffer,
+            volumeStream: _player.stream.volume,
+            initialVolume: _player.state.volume,
+            onTogglePlayPause: () => _player.playOrPause(),
+            onVolumeChanged: _setPortraitVolume,
+            subtitlesOn: _subtitlesOn,
+            subtitlesEnabled: canToggleSubtitles(_realSubtitleTracks.length),
+            onToggleSubtitles: _toggleSubtitles,
+            audioTrackCount: _realAudioTracks.length,
+            selectedAudioIndex: _selectedAudioIndex,
+            onSelectAudio: _selectAudioTrack,
+            onFullscreen: _enterPortraitFullscreen,
+            pipSupported: _pipSupported,
+            onEnterPictureInPicture: _enterPictureInPicture,
+            castOffered: castOffered,
+            onCastToTv: castCommand == null
+                ? null
+                : () => _sendPortraitCast(castCommand),
+            recordOffered: _recordOffered,
+            recordState: _programmeState,
+            onRecordAction: _canActOnProgramme ? _programmeAction : null,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// The portrait panel's fullscreen button (user-fork
+  /// addition, 2026-12-03): enters the video's own
+  /// fullscreen through its state key — the same
+  /// fullscreen the controls' button enters. No state
+  /// at hand (the video not built yet) simply does
+  /// nothing.
+  void _enterPortraitFullscreen() {
+    final state = _videoStateKey.currentState;
+    if (state == null) return;
+    unawaited(state.enterFullscreen());
+  }
+
+  /// The PiP support query (user-fork addition,
+  /// 2026-12-03): asked of the platform bridge once at
+  /// open, on the standard Android edition only (see
+  /// initState). A bridge failure — a native build that
+  /// predates the channel — is logged and reads as
+  /// unsupported: the portrait panel simply stands
+  /// without its PinP button, the layout it had before
+  /// PiP existed.
+  Future<void> _resolvePipSupport() async {
+    var supported = false;
+    try {
+      supported = await ref
+          .read(pictureInPictureGuardProvider)
+          .isSupported();
+    } catch (e) {
+      _diag(DiagCategory.playback, 'player: pip support query failed: $e');
+    }
+    if (mounted && supported != _pipSupported) {
+      setState(() => _pipSupported = supported);
+    }
+  }
+
+  /// The portrait panel's PinP button (user-fork
+  /// addition, 2026-12-03): asks the platform to shrink
+  /// the activity into the PiP window. The outcome is
+  /// logged either way — the mode itself arrives through
+  /// the bridge's report and minimises this screen (see
+  /// build) — so a request the platform ignored never
+  /// reads as success in the record.
+  Future<void> _enterPictureInPicture() async {
+    final accepted = await ref
+        .read(inPictureInPictureProvider.notifier)
+        .enter();
+    _diag(DiagCategory.playback, 'player: pip enter accepted=$accepted');
+  }
+
+  /// The play-live command the portrait panel's TVで再生
+  /// button sends for [zapTarget] (user-fork addition,
+  /// 2026-12-03): the channel named by its broadcast
+  /// triple, on the unit the viewing belongs to — the
+  /// same command the channel detail's TVで再生 builds
+  /// for the same channel. Rebuilt at every build from
+  /// the target the viewer stands on, so a press after a
+  /// zap sends the channel on screen, never the one
+  /// before it. Null where the viewing cannot name its
+  /// channel to the TV: no unit, no zap target (a band
+  /// with a single playable channel carries none), or a
+  /// channel without its full triple.
+  RemoteCastCommand? _portraitCastCommand(PlayerZapTarget? zapTarget) {
+    final reg = widget.zapReg;
+    final networkId = zapTarget?.networkId;
+    final transportStreamId = zapTarget?.transportStreamId;
+    final serviceId = zapTarget?.serviceId;
+    if (reg == null ||
+        networkId == null ||
+        transportStreamId == null ||
+        serviceId == null) {
+      return null;
+    }
+    return RemoteCastCommand.playLive(
+      unitHost: reg.host,
+      networkId: networkId,
+      transportStreamId: transportStreamId,
+      serviceId: serviceId,
+    );
+  }
+
+  /// The portrait panel's TVで再生 press (user-fork
+  /// addition, 2026-12-03): the standing shared send —
+  /// the registered TV is read there, the outcome is
+  /// reported by its snack there — so the panel's button
+  /// behaves exactly as the detail screens' button,
+  /// unregistered TV and all (see remote_cast_screen).
+  Future<void> _sendPortraitCast(RemoteCastCommand command) =>
+      sendRemoteCastCommand(context, ref, command);
+
+  /// The portrait panel's volume slider (user-fork
+  /// addition, 2026-12-03): an absolute set, the
+  /// built-in controls' semantics. A failure is logged
+  /// and dropped — a slider drag must not fail the
+  /// viewing.
+  Future<void> _setPortraitVolume(double volume) async {
+    try {
+      await _player.setVolume(volume);
+    } catch (e) {
+      _diag(DiagCategory.playback, 'player: volume set failed: $e');
+    }
   }
 
   /// The viewing area: the picture (or the start
@@ -3122,7 +3518,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// the right-click / long-press channel list. Kept
   /// as one piece so the channel panel layout can sit
   /// beside it without touching what it does.
-  Widget _buildViewingArea(double bottomViewPadding) {
+  ///
+  /// [showChannelStrip] overlays the all-channel
+  /// programme strip on the picture (user-fork
+  /// addition, 2026-12-03): the band's channels as
+  /// cards while the controls are up, a card tap
+  /// running this screen's own [_zapTo] (see
+  /// player_channel_strip). The gate is judged in
+  /// build (see [useChannelStrip]); the start error
+  /// keeps the area to its message either way.
+  Widget _buildViewingArea(
+    double bottomViewPadding, {
+    bool showChannelStrip = false,
+  }) {
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: _onPlayerPointerDown,
@@ -3179,6 +3587,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     normal: _desktopControlsTheme(),
                     fullscreen: _desktopControlsTheme(),
                     child: Video(
+                      key: _videoStateKey,
                       controller: _videoController,
                       // The stock adaptive controls, with
                       // the chapter ticks overlaid while
@@ -3193,6 +3602,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     ),
                   ),
                 ),
+                if (showChannelStrip)
+                  Positioned.fill(
+                    child: PlayerChannelStripOverlay(
+                      reg: widget.zapReg,
+                      channels: _stripChannels,
+                      currentIndex: _zapIndex,
+                      enabled: !_zapping,
+                      onSelect: _zapTo,
+                    ),
+                  ),
                 if (_interrupted) _buildInterruptionBanner(),
                 if (_nextEpisodeCardShown && !_interrupted)
                   _buildNextEpisodeCard(),
@@ -3237,6 +3656,23 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       },
     );
   }
+
+  /// The zap targets in the channel strip's form
+  /// (user-fork addition, 2026-12-03): each target's
+  /// name, broadcast identity and programme query,
+  /// handed to the strip overlay as plain values (see
+  /// player_channel_strip). Rebuilt on every build from
+  /// the standing targets; the overlay tells a real
+  /// change from a rebuild by the values themselves.
+  List<PlayerStripChannel> get _stripChannels => [
+    for (final target in widget.zapTargets ?? const <PlayerZapTarget>[])
+      PlayerStripChannel(
+        name: target.name,
+        broadcastingType: target.broadcastingType,
+        serviceId: target.serviceId,
+        programmeQuery: target.programme,
+      ),
+  ];
 
   /// The band's channels as a standing list: the same
   /// targets, the same current-channel mark and the

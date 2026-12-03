@@ -106,6 +106,7 @@ KorosukeLogLine _line(
   bool created = false,
   bool autoPick = false,
   String title = '',
+  bool conflict = false,
 }) {
   return KorosukeLogLine(
     at: at,
@@ -113,6 +114,7 @@ KorosukeLogLine _line(
     createdReservation: created,
     byAutoPick: autoPick,
     title: title,
+    sawConflict: conflict,
   );
 }
 
@@ -197,6 +199,117 @@ void main() {
       expect(korosukeLines(const KorosukeFacts(), _at(8)), [
         'おはようナリ。今日の番組、チェックしたナリ？',
       ]);
+    });
+
+    test('a conflict count speaks right after the check reservation', () {
+      final lines = korosukeLines(
+        const KorosukeFacts(
+          autoRecordedTitle: 'ドキュメント72時間',
+          autoRecordConflictCount: 2,
+        ),
+        _at(13),
+      );
+      expect(lines, [
+        'おまかせで『ドキュメント72時間』を予約しといたナリ',
+        'おまかせ録画で 2 件、競合で見送ったナリ',
+        'こんにちはナリ。気になる番組は番組表で探すナリ',
+      ]);
+    });
+
+    test('a conflict count speaks on its own too', () {
+      final lines = korosukeLines(
+        const KorosukeFacts(autoRecordConflictCount: 1),
+        _at(13),
+      );
+      expect(lines.first, 'おまかせ録画で 1 件、競合で見送ったナリ');
+    });
+
+    test('zero or unknown conflicts drop the line', () {
+      expect(
+        korosukeLines(
+          const KorosukeFacts(autoRecordConflictCount: 0),
+          _at(13),
+        ),
+        hasLength(1),
+      );
+      expect(korosukeLines(const KorosukeFacts(), _at(13)), hasLength(1));
+    });
+  });
+
+  group('korosukeLatestCheckConflictCount', () {
+    test('counts the newest batch conflicts', () {
+      final lines = [
+        _line(_at(12), conflict: true, title: '見送った番組１'),
+        _line(_at(12), created: true, title: '予約した番組'),
+        _line(_at(12), conflict: true, title: '見送った番組２'),
+        _line(_at(8), conflict: true, title: '古い見送り'),
+      ];
+      expect(
+        korosukeLatestCheckConflictCount(lines, regName: 'nasne', now: _at(13)),
+        2,
+      );
+    });
+
+    test('a newer batch without conflicts shadows an older one', () {
+      final lines = [
+        _line(_at(12), created: true, title: '予約した番組'),
+        _line(_at(8), conflict: true, title: '古い見送り'),
+      ];
+      expect(
+        korosukeLatestCheckConflictCount(lines, regName: 'nasne', now: _at(13)),
+        0,
+      );
+    });
+
+    test('another unit\'s batch does not count', () {
+      final lines = [
+        _line(_at(12), regName: 'nasne2', conflict: true),
+        _line(_at(11), conflict: true),
+      ];
+      expect(
+        korosukeLatestCheckConflictCount(lines, regName: 'nasne', now: _at(13)),
+        1,
+      );
+      expect(
+        korosukeLatestCheckConflictCount(
+          lines,
+          regName: 'nasne2',
+          now: _at(13),
+        ),
+        1,
+      );
+    });
+
+    test('a batch older than the window is stale', () {
+      final lines = [_line(_at(12), conflict: true)];
+      expect(
+        korosukeLatestCheckConflictCount(
+          lines,
+          regName: 'nasne',
+          now: DateTime.parse('2026-12-03T12:00:01+09:00'),
+        ),
+        isNull,
+      );
+      // Exactly at the window's edge it still counts.
+      expect(
+        korosukeLatestCheckConflictCount(
+          lines,
+          regName: 'nasne',
+          now: DateTime.parse('2026-12-03T12:00:00+09:00'),
+        ),
+        1,
+      );
+    });
+
+    test('no lines is null', () {
+      expect(
+        korosukeLatestCheckConflictCount(
+          const [],
+          regName: 'nasne',
+          now: _at(13),
+        ),
+        isNull,
+      );
     });
   });
 
