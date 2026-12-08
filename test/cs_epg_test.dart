@@ -13,16 +13,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:material_ui/material_ui.dart';
-import 'package:tmhb/app/cs_epg_providers.dart';
-import 'package:tmhb/app/providers.dart';
-import 'package:tmhb/app/state.dart';
 import 'package:tmhb/core/core.dart';
-import 'package:tmhb/ui/epg_screen.dart';
 
 Map<String, dynamic> _fixtureJson(String name) {
   final file = File('test/fixtures/webapi/$name');
@@ -280,69 +274,6 @@ void main() {
         guide.services.where((s) => s.events.isEmpty),
         hasLength(53),
       );
-    });
-  });
-
-  group('programme guide screen', () {
-    testWidgets('the CS segment shows the CS guide', (tester) async {
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
-
-      const reg = RegisteredNasne(
-        host: '192.0.2.1',
-        udn: 'uuid:test',
-        friendlyName: 'nasne',
-        macAddr: '00:11:22:33:44:55',
-      );
-      final now = DateTime.now().toUtc();
-      final csGuide = EpgGuide(
-        broadcastingType: 4,
-        services: [
-          EpgServiceGuide(
-            channel: _csChannel,
-            events: [
-              EpgEvent(
-                eventId: 1,
-                start: now,
-                duration: const Duration(minutes: 30),
-                title: 'CS番組',
-              ),
-            ],
-          ),
-        ],
-      );
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            registrationStoreProvider.overrideWithValue(
-              InMemoryRegistrationStore(const [reg]),
-            ),
-            epgGuideProvider.overrideWith(
-              (ref, r) async =>
-                  const EpgGuide(broadcastingType: 2, services: []),
-            ),
-            csEpgGuideProvider.overrideWith((ref, r) async => csGuide),
-            channelLogosProvider.overrideWith(
-              (ref, r) async => const <int, List<int>>{},
-            ),
-            csChannelLogosProvider.overrideWith(
-              (ref, r) async => const <int, List<int>>{},
-            ),
-          ],
-          child: const MaterialApp(home: EpgScreen()),
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-
-      // Terrestrial is selected first: no CS column yet.
-      expect(find.text('ムービープラス'), findsNothing);
-      await tester.tap(find.text('CS'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('ムービープラス'), findsOneWidget);
-      expect(find.text('CS番組'), findsOneWidget);
     });
   });
 }

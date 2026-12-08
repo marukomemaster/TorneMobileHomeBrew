@@ -25,34 +25,6 @@ void main() {
     });
   });
 
-  group('nextPlaybackSpeed', () {
-    test('advances through the offered rates in order', () {
-      expect(nextPlaybackSpeed(1.0), 1.25);
-      expect(nextPlaybackSpeed(1.25), 1.5);
-      expect(nextPlaybackSpeed(1.5), 2.0);
-    });
-
-    test('wraps from the fastest back to normal speed', () {
-      expect(nextPlaybackSpeed(2.0), 1.0);
-    });
-
-    test('a full cycle visits every offered rate once', () {
-      final visited = <double>{};
-      var rate = 1.0;
-      for (var i = 0; i < playbackSpeeds.length; i++) {
-        rate = nextPlaybackSpeed(rate);
-        visited.add(rate);
-      }
-      expect(visited, playbackSpeeds.toSet());
-      expect(rate, 1.0);
-    });
-
-    test('an unlisted rate restarts the cycle at normal speed', () {
-      expect(nextPlaybackSpeed(1.75), 1.0);
-      expect(nextPlaybackSpeed(0.5), 1.0);
-    });
-  });
-
   group('playbackSpeedLabel', () {
     test('drops trailing zeros', () {
       expect(playbackSpeedLabel(1.0), '1倍');

@@ -24,6 +24,8 @@
 /// the recipe with the real format; see `buildEpgGetBody`.
 library;
 
+import 'dart:isolate';
+
 import '../diagnostics.dart';
 import '../endpoints.dart';
 import '../errors.dart';
@@ -71,8 +73,10 @@ class WebApiEpgService {
       params: {'broadcastingType': '$broadcastingType'},
     );
     if (versionTable.isEmpty) {
-      throw NasneError.parse('webapi:EPGVersionInfoGet',
-          cause: 'empty version table');
+      throw NasneError.parse(
+        'webapi:EPGVersionInfoGet',
+        cause: 'empty version table',
+      );
     }
     // The version table enumerates the services of the unit-side
     // EPG database; the request asks for every segment of each
@@ -82,28 +86,44 @@ class WebApiEpgService {
     // only services that match a VIDEO channel of this unit. The
     // CS table (type 4) is a different, fixed-stride format and
     // has its own walk (plan 137).
-    final services = switch (broadcastingType) {
-      3 => parseSatelliteEpgVersionServices(versionTable, channels),
-      4 => parseCsEpgVersionServices(versionTable, channels),
-      _ => parseEpgVersionServices(versionTable),
-    };
+    //
+    // Light edition (2026-12-08): the byte-level walks here and
+    // the inflate + parse below run on a worker isolate
+    // (Isolate.run). They are pure functions of the response
+    // bytes and the channel list, and on the UI isolate they
+    // blocked it for seconds per band — the CS walk alone is
+    // ~10^8 byte steps over 10,428 events — which read on the
+    // device as the app hanging or being killed at launch and
+    // at guide open. The models are plain data, so they cross
+    // the isolate boundary by copy unchanged.
+    final services = await Isolate.run(
+      () => switch (broadcastingType) {
+        3 => parseSatelliteEpgVersionServices(versionTable, channels),
+        4 => parseCsEpgVersionServices(versionTable, channels),
+        _ => parseEpgVersionServices(versionTable),
+      },
+    );
     if (services.isEmpty) {
       if (broadcastingType == 3 || broadcastingType == 4) {
         return completeSatelliteEpgGuide(
-            EpgGuide(broadcastingType: broadcastingType, services: const []),
-            channels);
+          EpgGuide(broadcastingType: broadcastingType, services: const []),
+          channels,
+        );
       }
-      throw NasneError.parse('webapi:EPGVersionInfoGet',
-          cause: 'no service records in version table');
+      throw NasneError.parse(
+        'webapi:EPGVersionInfoGet',
+        cause: 'no service records in version table',
+      );
     }
     final body = buildEpgGetBody(services);
-    final raw = await _authed.postBinary(
-      WebApiEndpoints.epgGet,
-      body: body,
+    final raw = await _authed.postBinary(WebApiEndpoints.epgGet, body: body);
+    final parsed = await Isolate.run(
+      () => parseEpgGuide(
+        inflateEpgResponse(raw),
+        channels,
+        broadcastingType: broadcastingType,
+      ),
     );
-    final plain = inflateEpgResponse(raw);
-    final parsed = parseEpgGuide(plain, channels,
-        broadcastingType: broadcastingType);
     final fresh = broadcastingType == 3 || broadcastingType == 4
         ? completeSatelliteEpgGuide(parsed, channels)
         : parsed;
@@ -121,7 +141,11 @@ class WebApiEpgService {
     // the guide itself.
     try {
       final cached = await cache.load(host, broadcastingType);
-      final merged = mergeEpgGuideWithCache(fresh, cached);
+      // The merge rebuilds every event list; it goes to the
+      // worker isolate with the parse (light edition, above).
+      final merged = await Isolate.run(
+        () => mergeEpgGuideWithCache(fresh, cached),
+      );
       await cache.save(host, broadcastingType, merged);
       return merged;
     } catch (_) {
@@ -164,8 +188,7 @@ EpgGuide mergeEpgGuideWithCache(
   final freshFrom = fresh.from;
   if (freshFrom == null) return fresh;
   final cutoff = freshFrom.subtract(const Duration(days: 1));
-  (int, int) keyOf(EpgEvent e) =>
-      (e.eventId, e.start.microsecondsSinceEpoch);
+  (int, int) keyOf(EpgEvent e) => (e.eventId, e.start.microsecondsSinceEpoch);
   return EpgGuide(
     broadcastingType: fresh.broadcastingType,
     services: [
@@ -227,8 +250,9 @@ EpgEvent _fillFrom(EpgEvent fresh, EpgEvent? cached) {
     shortText: fresh.shortText ?? cached.shortText,
     description: fresh.description ?? cached.description,
     cast: fresh.cast ?? cached.cast,
-    extendedItems:
-        fresh.extendedItems.isNotEmpty ? fresh.extendedItems : cached.extendedItems,
+    extendedItems: fresh.extendedItems.isNotEmpty
+        ? fresh.extendedItems
+        : cached.extendedItems,
     extendedText: fresh.extendedText ?? cached.extendedText,
     genreLevel1: fresh.genreLevel1 ?? cached.genreLevel1,
     genreLevel2: fresh.genreLevel2 ?? cached.genreLevel2,

@@ -10,17 +10,17 @@
 /// down with it.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/core.dart';
-import '../ui/auto_pick_policy.dart';
 import '../ui/auto_record_policy.dart';
 import '../ui/epg_genre.dart';
 import '../ui/epg_search.dart';
 import '../ui/format.dart';
-import 'auto_pick_providers.dart';
 import 'bs_epg_providers.dart';
 import 'cs_epg_providers.dart';
 import 'providers.dart';
@@ -102,7 +102,7 @@ final autoRecordRulesProvider =
     );
 
 /// What one logged check outcome was about.
-enum AutoRecordLogKind { reserved, conflict, error, ruleDisabled, auto }
+enum AutoRecordLogKind { reserved, conflict, error, ruleDisabled }
 
 /// One line of the check log: what a check did (or
 /// failed to do) about one programme on one unit.
@@ -201,43 +201,6 @@ final autoRecordLogProvider =
       AutoRecordLogNotifier.new,
     );
 
-/// The newest check's outcome, kept whole (see
-/// AutoRecordCheckResult): the log says what happened
-/// line by line, but it is a rolling window over many
-/// checks — the viewer asking "what did the last
-/// check leave unrecorded, and what did it clash with"
-/// needs the one check's own tally, so each check
-/// replaces this wholesale. Null until a check has
-/// run (or the stored result no longer parses).
-class AutoRecordLastResultNotifier extends Notifier<AutoRecordCheckResult?> {
-  static const _key = 'auto_record_last_result';
-
-  @override
-  AutoRecordCheckResult? build() {
-    final store = ref.watch(keyValueStoreProvider);
-    Future.microtask(() async {
-      final result = decodeAutoRecordCheckResult(await store.read(_key));
-      // A check that saved while this load was in
-      // flight has already put the newer result in
-      // state; the load only fills an empty state.
-      if (result != null && state == null) state = result;
-    });
-    return null;
-  }
-
-  Future<void> save(AutoRecordCheckResult result) async {
-    state = result;
-    await ref
-        .read(keyValueStoreProvider)
-        .write(_key, encodeAutoRecordCheckResult(result));
-  }
-}
-
-final autoRecordLastResultProvider =
-    NotifierProvider<AutoRecordLastResultNotifier, AutoRecordCheckResult?>(
-      AutoRecordLastResultNotifier.new,
-    );
-
 /// The tallies of one check run, for the rules
 /// screen's report.
 class AutoRecordRunSummary {
@@ -245,20 +208,13 @@ class AutoRecordRunSummary {
     this.reserved = 0,
     this.conflicts = 0,
     this.errors = 0,
-    this.auto = 0,
   });
 
   final int reserved;
   final int conflicts;
   final int errors;
 
-  /// Reservations the auto pick made (kept apart
-  /// from [reserved]: the viewer asked for the
-  /// rules' reservations, not for these).
-  final int auto;
-
-  bool get didAnything =>
-      reserved > 0 || conflicts > 0 || errors > 0 || auto > 0;
+  bool get didAnything => reserved > 0 || conflicts > 0 || errors > 0;
 }
 
 /// A minute-of-day as `H:MM`, for the rule text's
@@ -329,31 +285,13 @@ class AutoRecordChecker {
     final rules = await _ref
         .read(autoRecordRulesProvider.notifier)
         .rulesWhenLoaded();
-    // The auto pick's settings land asynchronously
-    // too, and it runs with no rules at all (that is
-    // its point), so the gate is the two together: a
-    // check has work when a configured rule is on or
-    // the auto pick is.
-    final settings = await _ref
-        .read(autoPickSettingsProvider.notifier)
-        .settingsWhenLoaded();
-    if (!settings.enabled && !rules.any((r) => r.enabled && r.isConfigured)) {
+    if (!rules.any((r) => r.enabled && r.isConfigured)) {
       return const AutoRecordRunSummary();
     }
-    await _ref.read(autoPickMarksProvider.notifier).marksWhenLoaded();
     _running = true;
-    // The check's own instant, stamped on its stored
-    // result (see AutoRecordCheckResult): taken as the
-    // check starts, so a long check still reads as the
-    // moment the viewer — or the startup — set it off.
-    final checkedAt = DateTime.now();
     var reserved = 0;
     var conflicts = 0;
     var errors = 0;
-    var auto = 0;
-    var alreadyReserved = 0;
-    var otherUnitReserved = 0;
-    final conflictItems = <AutoRecordCheckConflict>[];
     final logEntries = <AutoRecordLogEntry>[];
     // The units are checked one at a time, in
     // registration order (owner request 2026-11-27):
@@ -374,17 +312,12 @@ class AutoRecordChecker {
         final outcome = await _runForUnit(
           reg,
           workingRules,
-          settings,
           logEntries,
           crossUnitKeys,
         );
         reserved += outcome.reserved;
         conflicts += outcome.conflicts;
         errors += outcome.errors;
-        auto += outcome.auto;
-        alreadyReserved += outcome.alreadyReserved;
-        otherUnitReserved += outcome.otherUnitReserved;
-        conflictItems.addAll(outcome.conflictItems);
         crossUnitKeys.addAll(outcome.reservedKeys);
         if (outcome.spentOnceRuleIds.isNotEmpty) {
           final notifier = _ref.read(autoRecordRulesProvider.notifier);
@@ -403,70 +336,38 @@ class AutoRecordChecker {
     } finally {
       _running = false;
     }
-    // The check ran: its outcome replaces the stored
-    // result wholesale (the newest check only — see
-    // AutoRecordCheckResult). The conflict list is
-    // capped for the store; the total beside it is
-    // not, so the count never understates.
-    await _ref
-        .read(autoRecordLastResultProvider.notifier)
-        .save(
-          AutoRecordCheckResult(
-            checkedAt: checkedAt,
-            reserved: reserved,
-            auto: auto,
-            errors: errors,
-            alreadyReserved: alreadyReserved,
-            otherUnitReserved: otherUnitReserved,
-            conflictTotal: conflictItems.length,
-            conflicts: conflictItems
-                .take(autoRecordCheckConflictCap)
-                .toList(),
-          ),
-        );
     await _ref.read(autoRecordLogProvider.notifier).addEntries(logEntries);
     return AutoRecordRunSummary(
       reserved: reserved,
       conflicts: conflicts,
       errors: errors,
-      auto: auto,
     );
   }
 
   /// The outcome of one unit's check: the tallies,
   /// the programme keys this unit holds reserved
   /// afterwards (its own list plus what this check
-  /// created — the next unit's duplicate set), the
-  /// one-shot rules this unit fired (the caller
-  /// switches them off before the next unit's turn),
-  /// and the check result's raw material — the
-  /// conflicts with their other sides, and the two
-  /// duplicate kinds counted apart (see
-  /// AutoRecordCheckResult).
+  /// created — the next unit's duplicate set), and
+  /// the one-shot rules this unit fired (the caller
+  /// switches them off before the next unit's turn).
   Future<
     ({
       int reserved,
       int conflicts,
       int errors,
-      int auto,
       Set<String> reservedKeys,
       List<String> spentOnceRuleIds,
-      List<AutoRecordCheckConflict> conflictItems,
-      int alreadyReserved,
-      int otherUnitReserved,
     })
   >
   _runForUnit(
     RegisteredNasne reg,
     List<AutoRecordRule> rules,
-    AutoPickSettings settings,
     List<AutoRecordLogEntry> logEntries,
     Set<String> externalReservedKeys,
   ) async {
     var reserved = 0;
     var conflicts = 0;
     var errors = 0;
-    var auto = 0;
     final spentOnceRuleIds = <String>[];
     final now = DateTime.now();
 
@@ -480,20 +381,6 @@ class AutoRecordChecker {
           channelName: hit?.channelName ?? '',
           start: hit?.event.start ?? now,
           ruleText: rule == null ? '' : autoRecordRuleText(rule),
-        ),
-      );
-    }
-
-    void logAuto(AutoRecordLogKind kind, EpgSearchHit? hit, int? score) {
-      logEntries.add(
-        AutoRecordLogEntry(
-          at: now,
-          regName: reg.friendlyName,
-          kind: kind,
-          title: hit?.event.title ?? '',
-          channelName: hit?.channelName ?? '',
-          start: hit?.event.start ?? now,
-          ruleText: score == null ? '自動録画' : '自動録画（スコア $score）',
         ),
       );
     }
@@ -521,12 +408,8 @@ class AutoRecordChecker {
         reserved: 0,
         conflicts: 0,
         errors: 0,
-        auto: 0,
         reservedKeys: <String>{},
         spentOnceRuleIds: const <String>[],
-        conflictItems: const <AutoRecordCheckConflict>[],
-        alreadyReserved: 0,
-        otherUnitReserved: 0,
       );
     }
 
@@ -539,12 +422,8 @@ class AutoRecordChecker {
         reserved: 0,
         conflicts: 0,
         errors: 1,
-        auto: 0,
         reservedKeys: <String>{},
         spentOnceRuleIds: const <String>[],
-        conflictItems: const <AutoRecordCheckConflict>[],
-        alreadyReserved: 0,
-        otherUnitReserved: 0,
       );
     }
     final unitKeys = <String>{
@@ -563,50 +442,17 @@ class AutoRecordChecker {
       now: now,
       externalReservedKeys: externalReservedKeys,
     );
-    // The plan's skips, sorted into the check result's
-    // kinds at the very place the plan decided them:
-    // a conflict keeps the other side the plan named,
-    // a duplicate only counts — apart for this unit's
-    // own holdings and for the other units', so the
-    // two never blur into the conflicts (see
-    // AutoRecordCheckResult).
-    final conflictItems = <AutoRecordCheckConflict>[];
-    var alreadyReserved = 0;
-    var otherUnitReserved = 0;
+    conflicts += plan.skips
+        .where((s) => s.reason == AutoRecordSkipReason.conflict)
+        .length;
     for (final skip in plan.skips) {
-      switch (skip.reason) {
-        case AutoRecordSkipReason.conflict:
-          conflicts++;
-          log(AutoRecordLogKind.conflict, skip.hit, rules[skip.ruleIndex]);
-          conflictItems.add(
-            AutoRecordCheckConflict(
-              title: skip.hit.event.title ?? '',
-              channelName: skip.hit.channelName,
-              start: skip.hit.event.start,
-              end: skip.hit.event.end,
-              ruleText: autoRecordRuleText(rules[skip.ruleIndex]),
-              opponentTitle: skip.opponentTitle ?? '',
-              opponentStart: skip.opponentStart ?? skip.hit.event.start,
-              opponentEnd: skip.opponentEnd ?? skip.hit.event.end,
-              regName: reg.friendlyName,
-            ),
-          );
-        case AutoRecordSkipReason.alreadyReserved:
-          if (skip.onOtherUnit) {
-            otherUnitReserved++;
-          } else {
-            alreadyReserved++;
-          }
+      if (skip.reason == AutoRecordSkipReason.conflict) {
+        log(AutoRecordLogKind.conflict, skip.hit, rules[skip.ruleIndex]);
       }
     }
 
     final services = _ref.read(deviceServicesProvider(reg));
     var createdAny = false;
-    // The rule pass's creations, kept as reservations:
-    // the auto pick plans against the list with these
-    // already in, so a rule's programme is its
-    // conflict, never the auto pick's second helping.
-    final createdSchedules = <RecordSchedule>[];
     for (final action in plan.reservations) {
       final hit = action.hit;
       final event = hit.event;
@@ -633,47 +479,13 @@ class AutoRecordChecker {
           candidate,
         );
         if (deviceConflicts.isNotEmpty) {
-          // A conflict the unit itself reported at
-          // create time — something was reserved
-          // between the plan and now. It is a skip of
-          // the same kind, and the unit's own answer
-          // names the other side.
           conflicts++;
           log(AutoRecordLogKind.conflict, hit, rules[action.ruleIndex]);
-          final opponent = deviceConflicts.first;
-          conflictItems.add(
-            AutoRecordCheckConflict(
-              title: event.title ?? '',
-              channelName: hit.channelName,
-              start: event.start,
-              end: event.end,
-              ruleText: autoRecordRuleText(rules[action.ruleIndex]),
-              opponentTitle: opponent.title ?? '',
-              opponentStart: opponent.start,
-              opponentEnd: opponent.end,
-              regName: reg.friendlyName,
-            ),
-          );
           continue;
         }
-        final createdId = await services.schedules.createSchedule(candidate);
+        await services.schedules.createSchedule(candidate);
         createdAny = true;
         reserved++;
-        createdSchedules.add(
-          RecordSchedule(
-            id: createdId,
-            start: event.start,
-            durationSeconds: event.duration.inSeconds,
-            conditionId: candidate.conditionId,
-            channel: candidate.channel,
-            desiredQualityMode: candidate.desiredQualityMode,
-            desiredMatchingId: candidate.desiredMatchingId,
-            reservationCreatorId: candidate.reservationCreatorId,
-            priorityFlag: candidate.priorityFlag,
-            recordDestinationId: candidate.recordDestinationId,
-            title: event.title,
-          ),
-        );
         unitKeys.add(
           autoRecordProgrammeKey(
             broadcastingType: channel.broadcastingType,
@@ -694,156 +506,14 @@ class AutoRecordChecker {
         log(AutoRecordLogKind.error, hit, rules[action.ruleIndex]);
       }
     }
-    // The auto pick (owner request 2026-11-27): after
-    // the rules have taken what they claim, fill the
-    // time left free with the programmes the viewer's
-    // own history scores highest — when the viewer
-    // has switched it on. It creates at the model's
-    // default quality (DR): the quality choice is a
-    // rule's, not the auto pick's.
-    if (settings.enabled) {
-      final outcome = await _runAutoPick(
-        reg: reg,
-        services: services,
-        hits: hits,
-        effectiveExisting: [...existing, ...createdSchedules],
-        externalReservedKeys: externalReservedKeys,
-        settings: settings,
-        now: now,
-        logAuto: logAuto,
-      );
-      auto += outcome.auto;
-      errors += outcome.errors;
-      unitKeys.addAll(outcome.reservedKeys);
-      if (outcome.auto > 0) createdAny = true;
-    }
     if (createdAny) _ref.invalidate(schedulesProvider(reg));
     return (
       reserved: reserved,
       conflicts: conflicts,
       errors: errors,
-      auto: auto,
       reservedKeys: unitKeys,
       spentOnceRuleIds: spentOnceRuleIds,
-      conflictItems: conflictItems,
-      alreadyReserved: alreadyReserved,
-      otherUnitReserved: otherUnitReserved,
     );
-  }
-
-  /// The auto pick for one unit: build the tendency
-  /// profile from the unit's own library, read its
-  /// free space, plan (see [planAutoPick]) and create
-  /// the picks, marking each one as the auto pick's
-  /// (see AutoPickMarksNotifier) and logging it under
-  /// its own kind. A candidate the unit reports a
-  /// conflict for at create time — something changed
-  /// between the plan and the create — is left alone
-  /// silently: the candidate list (ranking screen)
-  /// shows it as taken, and logging every routine
-  /// overlap would flood the log the rules' outcomes
-  /// live in.
-  Future<({int auto, int errors, Set<String> reservedKeys})> _runAutoPick({
-    required RegisteredNasne reg,
-    required DeviceServices services,
-    required List<EpgSearchHit> hits,
-    required List<RecordSchedule> effectiveExisting,
-    required Set<String> externalReservedKeys,
-    required AutoPickSettings settings,
-    required DateTime now,
-    required void Function(AutoRecordLogKind, EpgSearchHit?, int?) logAuto,
-  }) async {
-    var auto = 0;
-    var errors = 0;
-    final reservedKeys = <String>{};
-
-    final List<RecordedTitle> titles;
-    try {
-      titles = await services.titles.listTitles();
-    } catch (_) {
-      // No library, no tendency: the pick has nothing
-      // honest to score by, so it sits this unit out.
-      return (auto: 0, errors: 0, reservedKeys: reservedKeys);
-    }
-    final profile = autoPickProfileFor(
-      titles: titles,
-      schedules: effectiveExisting,
-      guideHits: hits,
-    );
-    if (profile.sampleCount == 0) {
-      return (auto: 0, errors: 0, reservedKeys: reservedKeys);
-    }
-
-    // The disk guard's input: the free space summed
-    // over the unit's usable drives (mounted and
-    // registered — the ones the home screen shows a
-    // detail for). A failed read leaves it unknown,
-    // and unknown blocks every pick (see planAutoPick).
-    int? freeBytes;
-    try {
-      var sum = 0;
-      var readAny = false;
-      for (final entry in await services.deviceInfo.listHdds()) {
-        if (!entry.mounted || !entry.registered) continue;
-        final info = await services.deviceInfo.getHddInfo(entry.id);
-        sum += info.freeBytes;
-        readAny = true;
-      }
-      if (readAny) freeBytes = sum;
-    } catch (_) {
-      freeBytes = null;
-    }
-
-    final marks = _ref.read(autoPickMarksProvider.notifier);
-    final plan = planAutoPick(
-      hits: hits,
-      profile: profile,
-      existing: effectiveExisting,
-      now: now,
-      maxPicks: settings.maxPerCheck,
-      freeBytes: freeBytes,
-      minFreeBytes: settings.minFreeBytes,
-      externalReservedKeys: externalReservedKeys,
-      autoReservedKeys: marks.keysFor(reg.host),
-    );
-    final createdKeys = <String>[];
-    for (final candidate in plan.picks) {
-      final hit = candidate.hit;
-      final event = hit.event;
-      final channel = hit.channel;
-      final create = NewRecordSchedule(
-        start: event.start,
-        durationSeconds: event.duration.inSeconds,
-        channel: ScheduleChannel(
-          broadcastingType: channel.broadcastingType,
-          channelType: channel.broadcastingType,
-          serviceId: channel.serviceId,
-        ),
-        networkId: channel.networkId,
-        eventId: event.eventId,
-      );
-      try {
-        final deviceConflicts = await services.schedules.checkConflicts(create);
-        if (deviceConflicts.isNotEmpty) continue;
-        await services.schedules.createSchedule(create);
-        auto++;
-        final key = autoRecordProgrammeKey(
-          broadcastingType: channel.broadcastingType,
-          serviceId: channel.serviceId,
-          start: event.start,
-        );
-        reservedKeys.add(key);
-        createdKeys.add(key);
-        logAuto(AutoRecordLogKind.auto, hit, candidate.score.total);
-      } catch (_) {
-        errors++;
-        logAuto(AutoRecordLogKind.error, hit, candidate.score.total);
-      }
-    }
-    if (createdKeys.isNotEmpty) {
-      await marks.addKeys(reg.host, createdKeys);
-    }
-    return (auto: auto, errors: errors, reservedKeys: reservedKeys);
   }
 }
 
@@ -857,11 +527,25 @@ final autoRecordCheckerProvider = Provider<AutoRecordChecker>(
 /// check's cadence; the work is fire-and-forget and
 /// swallows its own failures (see AutoRecordChecker).
 final autoRecordStartupProvider = Provider<void>((ref) {
-  Future.microtask(() async {
-    try {
-      await ref.read(autoRecordCheckerProvider).run();
-    } catch (_) {
-      // A startup check must never break startup.
-    }
+  Timer? timer;
+  ref.onDispose(() => timer?.cancel());
+  // Light edition (2026-12-08): the check used to fire on a
+  // microtask as the shell built, so its full scan of every
+  // band's guide landed in the same seconds as the first
+  // fetches and parses and helped stall the launch. It now
+  // waits for the first frame plus a few seconds of quiet.
+  // The guides it reads are the shared guide providers'
+  // futures, so by then they are usually already held and
+  // the check adds no fetch of its own. The timer is
+  // cancelled on dispose so a short-lived scope (a widget
+  // test, a provider rebuild) never leaves it pending.
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    timer = Timer(const Duration(seconds: 3), () async {
+      try {
+        await ref.read(autoRecordCheckerProvider).run();
+      } catch (_) {
+        // A startup check must never break startup.
+      }
+    });
   });
 });

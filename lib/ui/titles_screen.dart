@@ -26,7 +26,7 @@
 /// the raw fetch order only (plan 85 item 5).
 ///
 /// Plan 86.3: titles can be deleted from the detail view (and
-/// from the list row's menu), behind a confirmation.
+/// by long-pressing a list row), behind a confirmation.
 /// Protected and currently-recording titles are refused with
 /// the reason, before any confirmation. Before this the app
 /// had no title deletion at all (plan 85 item 3).
@@ -56,58 +56,23 @@
 /// it — instead of the snapshot from before the playback.
 /// The unit already held the new point; only the display
 /// lagged, which made the recording look unrecorded.
-///
-/// In the two-pane layout, a double-click on a title row
-/// starts playing it at once (owner request 2026-11-26),
-/// through the same start the detail view's 再生 button
-/// runs — the resume question included, never skipped
-/// (see playRecordedTitle below).
-///
-/// A right click (desktop) or a long press (touch) on a
-/// title row opens that title's menu — 再生 and 削除 —
-/// where before this the long press went straight to the
-/// delete confirmation (owner request 2026-11-26). The
-/// menu is the viewing screen's channel-list menu's kin:
-/// an observing pointer listener over the row, a right
-/// click answered at once and a touch hold timed from the
-/// same listener, and showMenu at the press point. 再生
-/// runs the list's own start (the detail's, resume
-/// question included); 削除 runs the shared delete flow
-/// below, guards and confirmation included.
 library;
 
-import 'dart:async';
-
-import 'package:flutter/gestures.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../app/bs_epg_providers.dart';
-import '../app/cs_epg_providers.dart';
 import '../app/providers.dart';
-import '../app/remote_cast_providers.dart';
 import '../app/state.dart';
 import '../app/variant.dart';
 import '../core/core.dart';
 import 'error_messages.dart';
 import 'format.dart';
 import 'playback_launcher.dart';
-import 'remote_cast_screen.dart';
 import 'player_screen.dart';
 import 'title_list_filter.dart';
 import 'schedules_screen.dart' show twoPaneBreakpoint;
-import 'torne_style_policy.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
-
-/// What a title row shows of its channel (owner
-/// request 2026-12-01, stage 1): the channel number the unit
-/// reports and the station logo bytes, each only when the
-/// loaded channel lists provide them. The logo is resolved
-/// on every variant (owner report 2026-12-03); only the
-/// torne row prints the number with it.
-typedef TitleChannelDisplay = ({int? channelNumber, List<int>? logoBytes});
 
 /// The resume start a title offers (plan 86): the position the
 /// nasne recorded, as a duration, or null when there is nothing
@@ -181,8 +146,7 @@ Future<bool?> showResumeChoiceDialog(
 }
 
 /// The title deletion flow (plan 86.3), shared by the detail
-/// view's delete button and the list row menu's 削除.
-/// Protected
+/// view's delete button and the list's long-press. Protected
 /// titles (the unit's guard against accidental deletion) and
 /// titles still being recorded are refused with the reason and
 /// never reach the confirmation. Anything else asks first —
@@ -308,180 +272,6 @@ Future<void> reportResumePosition({
       .applyResumePoint(titleId, position.inSeconds);
 }
 
-/// Starts playing [title]: the flow the detail view's
-/// 再生 button and the title list's double-click share.
-/// The resume question comes first when the title offers
-/// a position (plan 86) — beginning a session is the
-/// expensive step, and the choice belongs before it, not
-/// after — then the engine starts at the res [useMobile]
-/// picks: the detail visit's quality choice in the
-/// detail, the saved quality from the list; the detail
-/// also starts from the saved quality, so both starts
-/// pick alike. [onStarting] runs at the moment the start
-/// itself begins, after the question: the detail view
-/// marks its button busy there (plan 35).
-///
-/// [askResume] is false when no one is at this screen to
-/// answer the resume question — a remote cast start from
-/// the phone (ui/remote_cast_receiver_host.dart): the
-/// title then opens at its recorded position with the
-/// usual rewind, the same choice an in-player switch
-/// makes, instead of leaving a question standing on a
-/// screen nobody is watching.
-Future<void> playRecordedTitle({
-  required BuildContext context,
-  required WidgetRef ref,
-  required RegisteredNasne reg,
-  required RecordedTitle title,
-  required bool useMobile,
-  VoidCallback? onStarting,
-  bool askResume = true,
-}) async {
-  final engine = ref.read(deviceServicesProvider(reg)).playback;
-  if (!engine.isSupported) {
-    await showPlaybackUnsupportedDialog(context, subject: '録画の再生');
-    return;
-  }
-  if (title.res.isEmpty) {
-    showSnack(context, '再生可能なコンテンツがありません');
-    return;
-  }
-  final res =
-      (useMobile ? title.mobileRes : title.originalRes) ?? title.res.first;
-  // Resume (plan 86): a title the viewer stopped midway offers
-  // its recorded position. Ask before starting — beginning a
-  // session is the expensive step, and the choice belongs
-  // before it, not after.
-  var initialStart = resumeStartOf(title);
-  if (initialStart != null) {
-    if (!askResume) {
-      // Continuing opens a little before the recorded position:
-      // the context rewind of resumeRewind (plan 98 / 102).
-      initialStart = resumePlaybackStartOf(title);
-    } else {
-      final resume = await showResumeChoiceDialog(context, initialStart);
-      if (!context.mounted) return;
-      if (resume == null) return;
-      initialStart = resume ? resumePlaybackStartOf(title) : null;
-    }
-  }
-  onStarting?.call();
-  await startPlaybackAndShowPlayer(
-    context: context,
-    ref: ref,
-    start: () => engine.startPlayback(title, res),
-    buildPlayer: (session) {
-      final records = _recordTargetsForTitle(
-        ref: ref,
-        reg: reg,
-        title: title,
-        useMobile: useMobile,
-        engine: engine,
-        chosenInitialStart: initialStart,
-      );
-      return PlayerScreen(
-        title: title.title,
-        session: session,
-        initialStart: initialStart,
-        // Leaving the player reports where the viewing
-        // stopped (plan 102), so the unit's resume point is
-        // there for the next viewing — in this app or in
-        // the official client — and the loaded list follows
-        // the report at once (plan 104 follow-up).
-        onResumePosition: (position) => reportResumePosition(
-          ref: ref,
-          reg: reg,
-          titleId: title.id,
-          position: position,
-        ),
-        // The chapter points load as the player opens
-        // (plan 112); the service validates them against
-        // the listed duration, and an empty answer leaves
-        // the player without chapter controls.
-        loadChapters: () => ref
-            .read(deviceServicesProvider(reg))
-            .titles
-            .fetchChapters(
-              title.id,
-              durationSeconds: title.scheduledDurationSeconds ?? 0,
-            ),
-        // The recorded list rides along (user-fork
-        // addition, 2026-11-26): the player's standing
-        // list panel offers the other titles, and picking
-        // one switches playback without leaving the player.
-        recordTargets: records?.targets,
-        recordIndex: records?.index ?? 0,
-      );
-    },
-    unsupportedSubject: '録画の再生',
-  );
-}
-
-/// The record switch targets for playing [title]
-/// (user-fork addition, 2026-11-26): the playable
-/// titles of the recorded list — the titles provider
-/// this tab reads, in the order its loaded stage holds
-/// them — each with the start the playback runs, at
-/// [useMobile]'s quality, and the index of [title]
-/// among them. Null when the list is not at hand (its
-/// load has not landed) or it offers no second playable
-/// title: the player then offers no movement.
-///
-/// A switch inside the player does not stop to ask the
-/// resume question [playRecordedTitle] asks before its
-/// own start — the question would break the flipping
-/// the list is for — so a title with a recorded position
-/// opens at it, with the usual rewind (see
-/// resumePlaybackStartOf), and the rest open at the
-/// beginning. The title the playback opened is the one
-/// exception: its target keeps the start the viewer just
-/// chose, so flipping away and back lands where this
-/// viewing began, not where the recorded point says.
-({List<PlayerRecordTarget> targets, int index})? _recordTargetsForTitle({
-  required WidgetRef ref,
-  required RegisteredNasne reg,
-  required RecordedTitle title,
-  required bool useMobile,
-  required PlaybackEngine engine,
-  required Duration? chosenInitialStart,
-}) {
-  final stage = ref.read(titlesProvider(reg)).value;
-  if (stage == null) return null;
-  final targets = <PlayerRecordTarget>[];
-  var index = -1;
-  for (final t in stage.titles) {
-    if (t.res.isEmpty) continue;
-    final isCurrent = t.id == title.id;
-    if (isCurrent) index = targets.length;
-    final res = (useMobile ? t.mobileRes : t.originalRes) ?? t.res.first;
-    targets.add(
-      PlayerRecordTarget(
-        name: t.title,
-        broadcastStart: t.scheduledStart,
-        start: () => engine.startPlayback(t, res),
-        initialStart: isCurrent
-            ? chosenInitialStart
-            : (resumeStartOf(t) == null ? null : resumePlaybackStartOf(t)),
-        onResumePosition: (position) => reportResumePosition(
-          ref: ref,
-          reg: reg,
-          titleId: t.id,
-          position: position,
-        ),
-        loadChapters: () => ref
-            .read(deviceServicesProvider(reg))
-            .titles
-            .fetchChapters(
-              t.id,
-              durationSeconds: t.scheduledDurationSeconds ?? 0,
-            ),
-      ),
-    );
-  }
-  if (targets.length < 2 || index < 0) return null;
-  return (targets: targets, index: index);
-}
-
 Future<void> _showDeleteRefusal(BuildContext context, String message) {
   return showDialog<void>(
     context: context,
@@ -509,74 +299,6 @@ class TitlesScreen extends ConsumerStatefulWidget {
 class _TitlesScreenState extends ConsumerState<TitlesScreen> {
   String? _selectedId;
 
-  /// The title row last tapped in the two-pane layout,
-  /// and when (double-click start, owner request
-  /// 2026-11-26): a second tap on the same row within
-  /// the framework's double-tap window starts playing
-  /// the title at once, without the detour through the
-  /// detail pane's 再生 button. The first tap only
-  /// selects, exactly as before — selection never waits
-  /// to see whether a second tap follows, so a single
-  /// click keeps its timing and feel.
-  String? _lastTappedTitleId;
-  DateTime? _lastTappedAt;
-
-  /// A playback start launched from the list is in
-  /// flight: a further double-click must not start a
-  /// second session while the first is still starting
-  /// (the plan-35 hazard the detail's button guards
-  /// against with its own flag).
-  bool _startingFromList = false;
-
-  void _handleTitleTap(RegisteredNasne reg, RecordedTitle title, bool twoPane) {
-    if (!twoPane) {
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => TitleDetailPage(reg: reg, titleId: title.id),
-        ),
-      );
-      return;
-    }
-    setState(() => _selectedId = title.id);
-    final now = DateTime.now();
-    final doubleClicked =
-        _lastTappedTitleId == title.id &&
-        _lastTappedAt != null &&
-        now.difference(_lastTappedAt!) <= kDoubleTapTimeout;
-    if (!doubleClicked) {
-      _lastTappedTitleId = title.id;
-      _lastTappedAt = now;
-      return;
-    }
-    _lastTappedTitleId = null;
-    _lastTappedAt = null;
-    _startTitleFromList(reg, title);
-  }
-
-  /// Starts playing [title] from a list double-click:
-  /// the detail view's own start (see [playRecordedTitle],
-  /// resume question included) at the saved playback
-  /// quality — the quality the detail also starts from,
-  /// so the two starts pick the same res.
-  Future<void> _startTitleFromList(
-    RegisteredNasne reg,
-    RecordedTitle title,
-  ) async {
-    if (_startingFromList) return;
-    _startingFromList = true;
-    try {
-      await playRecordedTitle(
-        context: context,
-        ref: ref,
-        reg: reg,
-        title: title,
-        useMobile: ref.read(playbackQualityProvider),
-      );
-    } finally {
-      _startingFromList = false;
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final reg = ref.watch(selectedRegistrationProvider);
@@ -603,9 +325,18 @@ class _TitlesScreenState extends ConsumerState<TitlesScreen> {
           : _TitleList(
               reg: reg,
               selectedId: _selectedId,
-              onSelect: (title, twoPane) =>
-                  _handleTitleTap(reg, title, twoPane),
-              onPlay: (title) => _startTitleFromList(reg, title),
+              onSelect: (title, twoPane) {
+                if (twoPane) {
+                  setState(() => _selectedId = title.id);
+                } else {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          TitleDetailPage(reg: reg, titleId: title.id),
+                    ),
+                  );
+                }
+              },
             ),
     );
   }
@@ -616,17 +347,11 @@ class _TitleList extends ConsumerStatefulWidget {
     required this.reg,
     required this.selectedId,
     required this.onSelect,
-    required this.onPlay,
   });
 
   final RegisteredNasne reg;
   final String? selectedId;
   final void Function(RecordedTitle title, bool twoPane) onSelect;
-
-  /// Starts playing a title from its row menu: the list's
-  /// own start, owned by the screen's state (its in-flight
-  /// guard lives there).
-  final void Function(RecordedTitle title) onPlay;
 
   @override
   ConsumerState<_TitleList> createState() => _TitleListState();
@@ -696,19 +421,7 @@ class _TitleListState extends ConsumerState<_TitleList> {
     final filteredCount = filter.isActive
         ? applyTitleListView(allTitles, filter: filter, sort: _sort).length
         : null;
-    // The rows resolve each title's channel number and
-    // station logo from the loaded channel lists, the
-    // reservation list's way: the terrestrial list
-    // always, the BS / CS lists only when a title
-    // actually refers to them. Every band's logos come
-    // from the unit the same way (CS measured
-    // 2026-12-02, see cs_epg_providers.dart). The
-    // resolution runs on every variant (owner report
-    // 2026-12-03): the logo prefixes the title anywhere,
-    // while the number stays part of the torne row.
-    final torne = ref.watch(torneStyleProvider);
-    final channelDisplay = _resolveChannelDisplay(reg, allTitles);
-    final column = Column(
+    return Column(
       children: [
         if (counts != null)
           Padding(
@@ -829,72 +542,10 @@ class _TitleListState extends ConsumerState<_TitleList> {
                   list: snapshot.titles,
                   stillLoading: stillLoading,
                   filter: filter,
-                  torne: torne,
-                  channelDisplay: channelDisplay,
                 ),
         ),
       ],
     );
-    return torne ? TorneBackdrop(child: column) : column;
-  }
-
-  /// Resolves the rows' per-title channel display
-  /// (number + logo) from the channel lists and logo maps.
-  /// A title whose channel is not in the loaded lists gets
-  /// an empty display — the row then keeps just its texts,
-  /// like the classic row.
-  Map<String, TitleChannelDisplay> _resolveChannelDisplay(
-    RegisteredNasne reg,
-    List<RecordedTitle> titles,
-  ) {
-    final terrestrial =
-        ref.watch(channelsProvider(reg)).value ?? const <Channel>[];
-    final needsBs = titles.any(
-      (t) => t.channel?.broadcastingType == bsBroadcastingType,
-    );
-    final bs = needsBs
-        ? (ref.watch(bsChannelsProvider(reg)).value ?? const <Channel>[])
-        : const <Channel>[];
-    final needsCs = titles.any(
-      (t) => t.channel?.broadcastingType == csBroadcastingType,
-    );
-    final cs = needsCs
-        ? (ref.watch(csChannelsProvider(reg)).value ?? const <Channel>[])
-        : const <Channel>[];
-    final terrestrialLogos =
-        ref.watch(channelLogosProvider(reg)).value ?? const <int, List<int>>{};
-    final bsLogos = needsBs
-        ? (ref.watch(bsChannelLogosProvider(reg)).value ??
-              const <int, List<int>>{})
-        : const <int, List<int>>{};
-    final csLogos = needsCs
-        ? (ref.watch(csChannelLogosProvider(reg)).value ??
-              const <int, List<int>>{})
-        : const <int, List<int>>{};
-    final channels = [...terrestrial, ...bs, ...cs];
-    final out = <String, TitleChannelDisplay>{};
-    for (final t in titles) {
-      final sc = t.channel;
-      if (sc == null) continue;
-      Channel? match;
-      for (final c in channels) {
-        if (c.broadcastingType == sc.broadcastingType &&
-            c.serviceId == sc.serviceId) {
-          match = c;
-          break;
-        }
-      }
-      final logos = switch (sc.broadcastingType) {
-        bsBroadcastingType => bsLogos,
-        csBroadcastingType => csLogos,
-        _ => terrestrialLogos,
-      };
-      out[t.id] = (
-        channelNumber: match?.channelNumber,
-        logoBytes: logos[sc.serviceId],
-      );
-    }
-    return out;
   }
 
   /// The list itself, over one stage of the progressive load
@@ -907,8 +558,6 @@ class _TitleListState extends ConsumerState<_TitleList> {
     required List<RecordedTitle> list,
     required bool stillLoading,
     required TitleListFilter filter,
-    bool torne = false,
-    Map<String, TitleChannelDisplay> channelDisplay = const {},
   }) {
     if (list.isEmpty) {
       if (stillLoading) {
@@ -950,15 +599,38 @@ class _TitleListState extends ConsumerState<_TitleList> {
           itemCount: view.length,
           itemBuilder: (context, i) {
             final t = view[i];
-            return _TitleRow(
-              reg: reg,
-              title: t,
+            return ListTile(
               selected: t.id == widget.selectedId,
-              twoPane: twoPane,
-              onSelect: widget.onSelect,
-              onPlay: widget.onPlay,
-              torne: torne,
-              channelDisplay: channelDisplay[t.id],
+              leading: _TitleLeading(reg: reg, title: t),
+              title: Text(t.title),
+              subtitle: Text(
+                '${t.scheduledStart != null ? formatDateTimeJst(t.scheduledStart!) : ''}'
+                '${t.scheduledDurationSeconds != null ? ' (${formatDurationSeconds(t.scheduledDurationSeconds!)})' : ''}'
+                '${t.channelName != null ? ' ${t.channelName}' : ''}',
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (t.protectFlag) const Icon(Icons.lock, size: 16),
+                  if (t.newFlag)
+                    const Padding(
+                      padding: EdgeInsets.only(left: 4),
+                      child: Icon(Icons.fiber_new, size: 18),
+                    ),
+                  if (t.copyCountRemaining != null)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: Text('残り ${t.copyCountRemaining} 回'),
+                    ),
+                ],
+              ),
+              onTap: () => widget.onSelect(t, twoPane),
+              onLongPress: () => deleteRecordedTitle(
+                context: context,
+                ref: ref,
+                reg: reg,
+                title: t,
+              ),
             );
           },
         );
@@ -984,363 +656,15 @@ class _TitleListState extends ConsumerState<_TitleList> {
   }
 }
 
-/// One row of the title list: the tile itself, under an
-/// observing pointer listener that opens the title's menu
-/// — 再生 and 削除 — on a right click or a touch long
-/// press (owner request 2026-11-26), or on the remote's
-/// menu key while the row holds the focus (owner request
-/// 2026-11-29; see _onRowKeyEvent).
-///
-/// The arrangement is the viewing screen's (see the player
-/// screen's channel-list menu): the listener only observes
-/// — it never takes the event — so the tile's tap and the
-/// list's scroll keep every pointer event they already
-/// handle. A right click is answered at once; a touch hold
-/// is timed from the same listener, never a gesture
-/// recogniser, so the hold is not competed for. One
-/// consequence of not competing: the tile's tap still
-/// lands when the held finger lifts, so a hold that opened
-/// the menu swallows the tap that follows it — in the
-/// one-pane layout that tap would push the detail page
-/// over the menu, and in the two-pane layout it would
-/// count towards a double-click the viewer never made.
-class _TitleRow extends ConsumerStatefulWidget {
-  const _TitleRow({
-    required this.reg,
-    required this.title,
-    required this.selected,
-    required this.twoPane,
-    required this.onSelect,
-    required this.onPlay,
-    this.torne = false,
-    this.channelDisplay,
-  });
-
-  final RegisteredNasne reg;
-  final RecordedTitle title;
-  final bool selected;
-  final bool twoPane;
-  final void Function(RecordedTitle title, bool twoPane) onSelect;
-  final void Function(RecordedTitle title) onPlay;
-
-  /// The torne-style card shape (owner request 2026-12-01,
-  /// stage 1): the same tile, on a white rounded card over
-  /// the pale backdrop, with a round thumbnail. Every
-  /// interaction — tap, double-click, the pointer menu, the
-  /// remote's menu key — is the classic row's, untouched.
-  final bool torne;
-
-  /// The channel number / logo the row prefixes its
-  /// title with; null when the channel lists do not
-  /// resolve the title's channel. The logo prefixes on
-  /// every variant; the number only under the torne
-  /// style (see _titleText).
-  final TitleChannelDisplay? channelDisplay;
-
-  @override
-  ConsumerState<_TitleRow> createState() => _TitleRowState();
-}
-
-class _TitleRowState extends ConsumerState<_TitleRow> {
-  Timer? _longPressTimer;
-  int? _longPressPointer;
-  Offset? _longPressStart;
-
-  /// The last hold opened the menu: the tap the finger's
-  /// lift still delivers is that hold's tail, not a tap on
-  /// the row, and is swallowed once. A fresh press clears
-  /// a leftover — a menu dismissed from its barrier never
-  /// delivers the tap, and the next press on the row is a
-  /// new gesture, not that hold's tail.
-  bool _swallowNextTap = false;
-
-  @override
-  void dispose() {
-    _longPressTimer?.cancel();
-    super.dispose();
-  }
-
-  /// A right click (a secondary mouse button press) on the
-  /// row opens the title's menu at the press point. A touch
-  /// press starts the hold the long press is timed from,
-  /// the same pair of arrangements as the viewing screen's
-  /// listener.
-  void _onRowPointerDown(PointerDownEvent event) {
-    if ((event.buttons & kSecondaryMouseButton) != 0) {
-      unawaited(_showTitleMenu(event.position));
-      return;
-    }
-    if ((event.buttons & kPrimaryButton) != 0) {
-      _swallowNextTap = false;
-      if (event.kind == PointerDeviceKind.touch) {
-        _longPressPointer = event.pointer;
-        _longPressStart = event.position;
-        _longPressTimer?.cancel();
-        _longPressTimer = Timer(kLongPressTimeout, _onRowLongPressFired);
-      }
-    }
-  }
-
-  /// The held touch reached the long-press timeout still
-  /// down: open the menu where the press began.
-  void _onRowLongPressFired() {
-    _longPressTimer = null;
-    final start = _longPressStart;
-    _longPressPointer = null;
-    _longPressStart = null;
-    if (start != null && mounted) {
-      _swallowNextTap = true;
-      unawaited(_showTitleMenu(start));
-    }
-  }
-
-  /// Ends a tracked hold without opening the menu: the
-  /// finger lifted or the press was cancelled before the
-  /// timeout.
-  void _onRowPointerEnd(PointerEvent event) {
-    if (event.pointer != _longPressPointer) return;
-    _longPressTimer?.cancel();
-    _longPressTimer = null;
-    _longPressPointer = null;
-    _longPressStart = null;
-  }
-
-  /// A tracked press that wanders past the touch slop is
-  /// a scroll of the list, not a hold: it stops being a
-  /// long press.
-  void _onRowPointerMove(PointerMoveEvent event) {
-    if (event.pointer != _longPressPointer) return;
-    final start = _longPressStart;
-    if (start != null && (event.position - start).distance > kTouchSlop) {
-      _onRowPointerEnd(event);
-    }
-  }
-
-  /// The title's menu at [position], the viewing screen's
-  /// menu's shape: showMenu over a zero-size rect at the
-  /// press point. 再生 runs the list's own start — the
-  /// detail view's start, resume question included, at
-  /// the saved quality (see playRecordedTitle) — and
-  /// 削除 runs the shared delete flow, whose guards
-  /// (protected, still recording) refuse before any
-  /// confirmation and whose confirmation asks first, the
-  /// same as the detail view's delete button.
-  Future<void> _showTitleMenu(Offset position) async {
-    final title = widget.title;
-    final overlay = Overlay.of(context).context.findRenderObject()!;
-    final chosen = await showMenu<String>(
-      context: context,
-      position: RelativeRect.fromRect(
-        Rect.fromLTWH(position.dx, position.dy, 0, 0),
-        Offset.zero & (overlay as RenderBox).size,
-      ),
-      items: [
-        PopupMenuItem<String>(
-          value: 'play',
-          child: Row(
-            children: [
-              const Icon(Icons.play_arrow, size: 18),
-              const SizedBox(width: 8),
-              const Text('再生'),
-            ],
-          ),
-        ),
-        PopupMenuItem<String>(
-          value: 'delete',
-          child: Row(
-            children: [
-              const Icon(Icons.delete_outline, size: 18),
-              const SizedBox(width: 8),
-              const Text('削除'),
-            ],
-          ),
-        ),
-      ],
-    );
-    if (chosen == null || !mounted) return;
-    switch (chosen) {
-      case 'play':
-        widget.onPlay(title);
-      case 'delete':
-        await deleteRecordedTitle(
-          context: context,
-          ref: ref,
-          reg: widget.reg,
-          title: title,
-        );
-    }
-  }
-
-  void _handleTap() {
-    if (_swallowNextTap) {
-      _swallowNextTap = false;
-      return;
-    }
-    widget.onSelect(widget.title, widget.twoPane);
-  }
-
-  /// The remote's menu key (owner request 2026-11-29):
-  /// while this row holds the focus, the key opens the
-  /// same menu a right click or a long press opens,
-  /// anchored at the row's centre. The Fire TV remote's
-  /// menu (≡) button is Android's KEYCODE_MENU, which
-  /// Flutter delivers as LogicalKeyboardKey.contextMenu.
-  /// The handler rides a focus wrapper around the row
-  /// (see build): a key event reaches it only when the
-  /// row's own focus subtree did not claim the key, so
-  /// the menu opens exactly when this row is the focused
-  /// one — never for another row, and never while focus
-  /// sits anywhere else on the screen. Whether the key
-  /// truly arrives as contextMenu on the unit is a
-  /// real-device check still outstanding; nothing else in
-  /// the app uses the key, so a unit that delivers
-  /// something else simply keeps today's behaviour.
-  KeyEventResult _onRowKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is KeyDownEvent &&
-        event.logicalKey == LogicalKeyboardKey.contextMenu) {
-      final box = context.findRenderObject();
-      if (box is RenderBox && box.hasSize) {
-        unawaited(
-          _showTitleMenu(box.localToGlobal(box.size.center(Offset.zero))),
-        );
-      }
-      return KeyEventResult.handled;
-    }
-    return KeyEventResult.ignored;
-  }
-
-  /// The row's title: the station logo ahead of the
-  /// title text on every variant, and — under the torne
-  /// style — the channel number with it, each only when
-  /// the channel lists provided it. A row with neither
-  /// is the classic text alone.
-  Widget _titleText(BuildContext context) {
-    final t = widget.title;
-    final text = Text(t.title, maxLines: 2, overflow: TextOverflow.ellipsis);
-    final display = widget.channelDisplay;
-    if (display == null ||
-        (display.channelNumber == null && display.logoBytes == null)) {
-      return text;
-    }
-    final showNumber = widget.torne && display.channelNumber != null;
-    if (display.logoBytes == null && !showNumber) {
-      return text;
-    }
-    return Row(
-      children: [
-        if (display.logoBytes != null) ...[
-          Image.memory(
-            Uint8List.fromList(display.logoBytes!),
-            height: 18,
-            fit: BoxFit.contain,
-            filterQuality: FilterQuality.high,
-            errorBuilder: (_, _, _) => const SizedBox.shrink(),
-          ),
-          const SizedBox(width: 5),
-        ],
-        if (showNumber) ...[
-          Text(
-            '${display.channelNumber}',
-            style: Theme.of(context).textTheme.titleMedium
-                ?.copyWith(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(width: 6),
-        ],
-        Expanded(child: text),
-      ],
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final t = widget.title;
-    final tile = ListTile(
-      selected: widget.selected,
-      // The official app's compact shape (owner request
-      // 2026-11-28): a dense row, the title held to two
-      // lines, the when-and-where to one — a long title
-      // no longer stretches its row over its neighbours.
-      dense: true,
-      visualDensity: VisualDensity.compact,
-      leading: _TitleLeading(reg: widget.reg, title: t, torne: widget.torne),
-      title: _titleText(context),
-      subtitle: Text(
-        '${t.scheduledStart != null ? formatDateTimeJst(t.scheduledStart!) : ''}'
-        '${t.scheduledDurationSeconds != null ? ' (${formatDurationSeconds(t.scheduledDurationSeconds!)})' : ''}'
-        '${t.channelName != null ? ' ${t.channelName}' : ''}',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (t.protectFlag) const Icon(Icons.lock, size: 16),
-          if (t.newFlag)
-            const Padding(
-              padding: EdgeInsets.only(left: 4),
-              child: Icon(Icons.fiber_new, size: 18),
-            ),
-          if (t.copyCountRemaining != null)
-            Padding(
-              padding: const EdgeInsets.only(left: 6),
-              child: Text('残り ${t.copyCountRemaining} 回'),
-            ),
-        ],
-      ),
-      onTap: _handleTap,
-    );
-    // The torne shape: the tile rides on a white rounded
-    // card floating over the pale backdrop. The card is
-    // presentation only — the focus wrapper and the pointer
-    // listener enclose it exactly as they enclosed the bare
-    // tile, so the menu and the tap behave as before.
-    final Widget content = widget.torne
-        ? Card(
-            margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-            color: Colors.white,
-            elevation: 1,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: const BorderSide(color: TornePalette.cardBorder),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: tile,
-          )
-        : tile;
-    return Focus(
-      skipTraversal: true,
-      onKeyEvent: _onRowKeyEvent,
-      child: Listener(
-        behavior: HitTestBehavior.translucent,
-        onPointerDown: _onRowPointerDown,
-        onPointerMove: _onRowPointerMove,
-        onPointerUp: _onRowPointerEnd,
-        onPointerCancel: _onRowPointerEnd,
-        child: content,
-      ),
-    );
-  }
-}
-
 /// A title's leading visual (plan 86.6): the thumbnail when the
 /// unit provides one, else the movie icon. A title still being
 /// recorded keeps the red recording icon — its state matters
 /// more than a picture, and its thumbnail may not exist yet.
 class _TitleLeading extends ConsumerWidget {
-  const _TitleLeading({
-    required this.reg,
-    required this.title,
-    this.torne = false,
-  });
+  const _TitleLeading({required this.reg, required this.title});
 
   final RegisteredNasne reg;
   final RecordedTitle title;
-
-  /// The torne row's round thumbnail (owner request
-  /// 2026-12-01, stage 1): the same frame, clipped to a
-  /// circle; without a frame, the fallback icon sits in a
-  /// pale disc instead of floating bare.
-  final bool torne;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1352,41 +676,14 @@ class _TitleLeading extends ConsumerWidget {
     final bytes = ref
         .watch(titleThumbnailProvider((reg: reg, titleId: title.id)))
         .value;
-    if (torne) {
-      if (bytes == null) {
-        return Container(
-          width: 48,
-          height: 48,
-          decoration: const BoxDecoration(
-            shape: BoxShape.circle,
-            color: Color(0xFFECEFF1),
-          ),
-          child: Center(child: fallback),
-        );
-      }
-      return ClipOval(
-        child: Image.memory(
-          bytes,
-          width: 48,
-          height: 48,
-          fit: BoxFit.cover,
-          filterQuality: FilterQuality.high,
-          errorBuilder: (_, _, _) => fallback,
-        ),
-      );
-    }
     if (bytes == null) return fallback;
     return ClipRRect(
       borderRadius: BorderRadius.circular(4),
       child: Image.memory(
         bytes,
-        width: 56,
-        height: 32,
+        width: 64,
+        height: 36,
         fit: BoxFit.cover,
-        // The 360x240 frame (plan 99) is scaled down to
-        // this box: the high-quality filter keeps the
-        // downscale smooth.
-        filterQuality: FilterQuality.high,
         errorBuilder: (_, _, _) => fallback,
       ),
     );
@@ -1395,25 +692,16 @@ class _TitleLeading extends ConsumerWidget {
 
 /// The detail view's thumbnail banner (plan 86.6): a 16:9
 /// picture above the title when the unit provides one, and
-/// nothing at all when it does not (no empty box). On the
-/// TV variant the banner is width-capped and centred (see
-/// build): the unit's thumbnail frames are 360x240 and no
-/// larger source exists, so a TV-width banner only
-/// stretches blocks.
+/// nothing at all when it does not (no empty box). On the TV
+/// variant the banner's height is capped (see build): at TV
+/// widths a full 16:9 banner is taller than the screen and
+/// pushes everything, the play button included, below the
+/// fold.
 class _TitleThumbnailBanner extends ConsumerWidget {
   const _TitleThumbnailBanner({required this.reg, required this.titleId});
 
   final RegisteredNasne reg;
   final String titleId;
-
-  /// The TV banner's width cap. The thumbnail's source
-  /// frame is 360 px wide (plan 99), so the cap is a
-  /// stretch budget, not a layout choice: at the former
-  /// full width (1888 px at 1080p) the frame stretched
-  /// past 5x and read as blocks; at 600 px the stretch is
-  /// about 1.7x, which the high-quality filter keeps
-  /// smooth. Smoothness wins over size (owner, 2026-11-28).
-  static const double _tvMaxWidth = 600;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1424,35 +712,26 @@ class _TitleThumbnailBanner extends ConsumerWidget {
     final image = Image.memory(
       bytes,
       fit: BoxFit.cover,
-      // The frame is always scaled (down in lists, up in
-      // this banner): the high-quality filter keeps both
-      // directions smooth.
-      filterQuality: FilterQuality.high,
       errorBuilder: (_, _, _) => const SizedBox.shrink(),
     );
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(8),
-        // TV: the banner is capped twice over. Its width is
-        // held to [_tvMaxWidth] and centred, so the 360x240
-        // frame is not stretched across the whole TV (see
-        // the constant). Its height is held to 40% of the
-        // screen height, as before: at 16:9 the width cap
-        // alone gives a 338-tall banner, inside the cap at
-        // 1080p, but on a shorter screen the height cap is
-        // what keeps the title, the fields and the play
-        // button on the first screen. The standard variant
-        // keeps the exact 16:9 banner it has always had.
+        // TV: at full width the 16:9 banner is taller than the
+        // whole screen (at 1080p the list is 1888 wide, so the
+        // banner alone is 1062 tall), and the title, the fields
+        // and the play button all start below the fold — the
+        // thumbnail is literally in the way of playback. Cap
+        // the banner at 40% of the screen height (the frame is
+        // centre-cropped by BoxFit.cover) so the play button
+        // sits on the first screen. The standard variant keeps
+        // the exact 16:9 banner it has always had.
         child: ref.watch(appVariantProvider).isTv
-            ? Center(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: _tvMaxWidth,
-                    maxHeight: MediaQuery.sizeOf(context).height * 0.4,
-                  ),
-                  child: AspectRatio(aspectRatio: 16 / 9, child: image),
-                ),
+            ? SizedBox(
+                height: MediaQuery.sizeOf(context).height * 0.4,
+                width: double.infinity,
+                child: image,
               )
             : AspectRatio(aspectRatio: 16 / 9, child: image),
       ),
@@ -1522,11 +801,8 @@ class TitleDetailPage extends ConsumerWidget {
   }
 }
 
-/// The title detail: the playback action block directly
-/// under the heading — quality choice, play, delete
-/// (owner request 2026-11-29; the block closed the page
-/// before) — over the merged XSRS + DIDL information.
-/// When the title carries a mobile resource alongside the
+/// The title detail: merged XSRS + DIDL information and the playback
+/// action. When the title carries a mobile resource alongside the
 /// original, a playback quality choice is offered (plan 33); the
 /// choice starts from the saved playback quality — the original
 /// quality until one is saved — and writes changes back to it.
@@ -1632,16 +908,15 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
     return ListView(
       padding: const EdgeInsets.all(16),
       // TV: D-pad traversal can only move to children the
-      // sliver has laid out, and the page is long — the
-      // protection switch sits below every field and
-      // description section, far past the default cache
-      // extent from the action block at the top, so focus
-      // would stop dead before ever reaching it (the same
-      // trap the play button sat in before it moved up,
-      // measured on a real unit at ~750 px). Lay out the
-      // whole page up front; it is a page of text, so the
-      // cost is negligible. The standard variant keeps the
-      // default extent.
+      // sliver has laid out, and the stretch between the
+      // protection switch and the play controls — the size /
+      // resume / quality rows plus the description sections —
+      // is far longer than the default cache extent, so focus
+      // stopped dead at the switch and the play button could
+      // never be reached by remote (measured on a real unit:
+      // the gap is ~750 px). Lay out the whole page up front;
+      // it is a page of text, so the cost is negligible. The
+      // standard variant keeps the default extent.
       scrollCacheExtent: ref.watch(appVariantProvider).isTv
           ? const ScrollCacheExtent.pixels(3000)
           : null,
@@ -1654,89 +929,6 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
           child: Text(t.title, style: Theme.of(context).textTheme.titleLarge),
         ),
         const SizedBox(height: 12),
-        // The action block sits directly under the heading
-        // (owner request 2026-11-29): it used to close the
-        // page, below every field and description, so on
-        // the TV the remote had to be walked the whole page
-        // before anything could be played. The order inside
-        // the block is play, TVで再生, delete, and the
-        // quality choice last (owner request 2026-12-01,
-        // numbered on the remote-cast preview): the primary
-        // action comes first, and the quality — chosen once
-        // and rarely revisited — closes the block. Delete's
-        // confirmation still asks first, as it always has.
-        // The block is the shared layout's, not the TV
-        // variant's alone: this view is one widget for every
-        // variant, and the primary action belongs near the
-        // heading on touch screens too, so the layout is
-        // shared rather than forked by variant.
-        FilledButton.icon(
-          onPressed: _starting ? null : () => _play(context, ref),
-          icon: const Icon(Icons.play_arrow),
-          label: const Text('再生'),
-        ),
-        // The credential note shows only while no pair is
-        // imported (plan 86.2): as a permanent fixture it told
-        // people who had already imported that they still had
-        // something to do. While the state is loading nothing
-        // is shown, so the text never flickers in and out.
-        if (credentialsMissing) ...[
-          const SizedBox(height: 8),
-          const Text('録画の再生には資格情報のインポートが必要です。'),
-        ],
-        // Remote playback (owner request 2026-12-01):
-        // start this title on the paired TV instead of
-        // here. Shown only where the sender runs and a
-        // TV is registered — anywhere else the button
-        // could only report that it cannot send.
-        if (ref.watch(remoteCastSenderEnabledProvider) &&
-            ref.watch(remoteCastTargetProvider) != null) ...[
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: _starting ? null : () => _playOnTv(context, ref),
-            icon: const Icon(Icons.tv_outlined),
-            label: const Text('TVで再生'),
-          ),
-        ],
-        const SizedBox(height: 12),
-        OutlinedButton.icon(
-          onPressed: () => deleteRecordedTitle(
-            context: context,
-            ref: ref,
-            reg: reg,
-            title: title,
-            onDeleted: widget.onDeleted,
-          ),
-          icon: Icon(
-            Icons.delete_outline,
-            color: Theme.of(context).colorScheme.error,
-          ),
-          label: Text(
-            'このタイトルを削除',
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
-        ),
-        // The quality choice closes the action block
-        // (owner request 2026-12-01, above): it only
-        // exists where the title carries a mobile
-        // resource alongside the original.
-        if (mobileRes != null) ...[
-          const SizedBox(height: 16),
-          Text('再生画質', style: Theme.of(context).textTheme.titleSmall),
-          const SizedBox(height: 8),
-          SegmentedButton<bool>(
-            segments: [
-              ButtonSegment(value: false, label: Text(originalLabel)),
-              const ButtonSegment(value: true, label: Text('モバイル')),
-            ],
-            selected: {useMobile},
-            onSelectionChanged: (selection) {
-              setState(() => _useMobileChoice = selection.first);
-              ref.read(playbackQualityProvider.notifier).set(selection.first);
-            },
-          ),
-        ],
-        const SizedBox(height: 24),
         if (t.scheduledStart != null)
           FieldRow(
             label: '録画日時',
@@ -1794,33 +986,119 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
           const SizedBox(height: 4),
           Text(t.longDescription!),
         ],
+        const SizedBox(height: 24),
+        if (mobileRes != null) ...[
+          Text('再生画質', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          SegmentedButton<bool>(
+            segments: [
+              ButtonSegment(value: false, label: Text(originalLabel)),
+              const ButtonSegment(value: true, label: Text('モバイル')),
+            ],
+            selected: {useMobile},
+            onSelectionChanged: (selection) {
+              setState(() => _useMobileChoice = selection.first);
+              ref.read(playbackQualityProvider.notifier).set(selection.first);
+            },
+          ),
+          const SizedBox(height: 16),
+        ],
+        FilledButton.icon(
+          onPressed: _starting ? null : () => _play(context, ref),
+          icon: const Icon(Icons.play_arrow),
+          label: const Text('再生'),
+        ),
+        // The credential note shows only while no pair is
+        // imported (plan 86.2): as a permanent fixture it told
+        // people who had already imported that they still had
+        // something to do. While the state is loading nothing
+        // is shown, so the text never flickers in and out.
+        if (credentialsMissing) ...[
+          const SizedBox(height: 8),
+          const Text('録画の再生には資格情報のインポートが必要です。'),
+        ],
+        const SizedBox(height: 24),
+        OutlinedButton.icon(
+          onPressed: () => deleteRecordedTitle(
+            context: context,
+            ref: ref,
+            reg: reg,
+            title: title,
+            onDeleted: widget.onDeleted,
+          ),
+          icon: Icon(
+            Icons.delete_outline,
+            color: Theme.of(context).colorScheme.error,
+          ),
+          label: Text(
+            'このタイトルを削除',
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ),
       ],
-    );
-  }
-
-  /// Sends this title to the paired TV (remote
-  /// playback): the TV resolves it against the unit and
-  /// plays it there with its own credentials.
-  Future<void> _playOnTv(BuildContext context, WidgetRef ref) async {
-    await sendRemoteCastCommand(
-      context,
-      ref,
-      RemoteCastCommand.playTitle(unitHost: reg.host, titleId: title.id),
     );
   }
 
   Future<void> _play(BuildContext context, WidgetRef ref) async {
     if (_starting) return;
+    final engine = ref.read(deviceServicesProvider(reg)).playback;
+    if (!engine.isSupported) {
+      await showPlaybackUnsupportedDialog(context, subject: '録画の再生');
+      return;
+    }
+    if (title.res.isEmpty) {
+      showSnack(context, '再生可能なコンテンツがありません');
+      return;
+    }
+    final res =
+        (_useMobile ? title.mobileRes : title.originalRes) ?? title.res.first;
+    // Resume (plan 86): a title the viewer stopped midway offers
+    // its recorded position. Ask before starting — beginning a
+    // session is the expensive step, and the choice belongs
+    // before it, not after.
+    var initialStart = resumeStartOf(title);
+    if (initialStart != null) {
+      final resume = await showResumeChoiceDialog(context, initialStart);
+      if (!context.mounted) return;
+      if (resume == null) return;
+      // Continuing opens a little before the recorded position:
+      // the context rewind of resumeRewind (plan 98 / 102).
+      initialStart = resume ? resumePlaybackStartOf(title) : null;
+    }
+    setState(() => _starting = true);
     try {
-      await playRecordedTitle(
+      await startPlaybackAndShowPlayer(
         context: context,
         ref: ref,
-        reg: reg,
-        title: title,
-        useMobile: _useMobile,
-        onStarting: () {
-          if (mounted) setState(() => _starting = true);
-        },
+        start: () => engine.startPlayback(title, res),
+        buildPlayer: (session) => PlayerScreen(
+          title: title.title,
+          session: session,
+          initialStart: initialStart,
+          // Leaving the player reports where the viewing
+          // stopped (plan 102), so the unit's resume point is
+          // there for the next viewing — in this app or in
+          // the official client — and the loaded list follows
+          // the report at once (plan 104 follow-up).
+          onResumePosition: (position) => reportResumePosition(
+            ref: ref,
+            reg: reg,
+            titleId: title.id,
+            position: position,
+          ),
+          // The chapter points load as the player opens
+          // (plan 112); the service validates them against
+          // the listed duration, and an empty answer leaves
+          // the player without chapter controls.
+          loadChapters: () => ref
+              .read(deviceServicesProvider(reg))
+              .titles
+              .fetchChapters(
+                title.id,
+                durationSeconds: title.scheduledDurationSeconds ?? 0,
+              ),
+        ),
+        unsupportedSubject: '録画の再生',
       );
     } finally {
       if (mounted) setState(() => _starting = false);

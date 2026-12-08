@@ -31,28 +31,6 @@ import '../app/variant.dart';
 bool useTorneStyle({required bool isTvVariant, required bool isAndroid}) =>
     isAndroid && !isTvVariant;
 
-/// The torne reservation row's text shape (owner request
-/// 2026-12-01, real-device feedback): the title is held to
-/// two lines and the channel / date / span line to two,
-/// and each slot reserves the full two lines even when its
-/// text is shorter, so every card in the list stands the
-/// same height — the uniformity the recorded-titles list
-/// already has, carried to the reservations. A title that
-/// needs more room is cut with an ellipsis; the owner
-/// accepted the cut in exchange for the fixed height.
-const int torneScheduleTitleLines = 2;
-const int torneScheduleSubtitleLines = 2;
-
-/// The channel number's torne-style label (owner request
-/// 2026-12-02): the value is the channel list's own
-/// `channelNumber` — the recorded-titles and reservation
-/// rows' source, so one channel reads as the same number
-/// on every screen — padded to the three digits the
-/// official app shows (031 / 101 / 218). Numbers already
-/// three digits or longer pass through untouched.
-String torneChannelNumberText(int channelNumber) =>
-    channelNumber.toString().padLeft(3, '0');
-
 /// The home launcher buttons' diameters (owner report
 /// 2026-12-02, from the owner's own side-by-side photos
 /// of this app's home and the official app's home on the
@@ -66,12 +44,14 @@ const double torneHomeBigButtonSize = 68;
 const double torneHomeSmallButtonSize = 48;
 
 /// The gap between two big launcher entries, and with it
-/// the big column's height: five buttons and four gaps.
-/// The small column (three 48s and two 22s) is shorter,
-/// so the big column sets the launcher group's height.
+/// the big column's height: four buttons and three gaps
+/// (the light edition, 2026-12-08, has no ranking button;
+/// it was five and four while that button existed). The
+/// small column (three 48s and two 22s) is shorter, so
+/// the big column sets the launcher group's height.
 const double torneHomeBigEntryGap = 16;
 const double torneHomeLauncherGroupHeight =
-    5 * torneHomeBigButtonSize + 4 * torneHomeBigEntryGap;
+    4 * torneHomeBigButtonSize + 3 * torneHomeBigEntryGap;
 
 /// How the home's spare height is shared around the
 /// launcher group (owner report 2026-12-02: with the

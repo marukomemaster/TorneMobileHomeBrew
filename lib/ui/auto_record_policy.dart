@@ -465,47 +465,6 @@ Iterable<String?> _keywordTexts(EpgEvent event) sync* {
   }
 }
 
-/// The programmes one [rule] matches in [hits] (the
-/// held guide, gathered the way the checker gathers
-/// it): every programme that starts after [now] and
-/// that [autoRecordRuleMatches] claims, in start
-/// order. This is the rule editor's match preview
-/// (owner request 2026-12-03: a rule being edited
-/// shows what it would record).
-///
-/// The candidate test is deliberately the planning
-/// pass's own, shared rather than restated: the
-/// future filter is [planAutoRecord]'s — a programme
-/// that has already started is never a candidate,
-/// because a reservation can only cover the future —
-/// and the match itself is [autoRecordRuleMatches],
-/// so the preview cannot drift from what a check
-/// would claim for the rule. What the preview does
-/// not do is the planning around the match: duplicate
-/// and conflict resolution against the reservations
-/// already on the unit, a stronger rule claiming a
-/// programme first, and a one-shot rule's single pick
-/// are the plan's business, not the match's — the
-/// preview answers "what fits this rule", the check
-/// decides what of that it can actually reserve. The
-/// recording quality plays no part in matching either:
-/// it only rides along on the reservation a match
-/// creates. A rule that is not [AutoRecordRule.isConfigured]
-/// matches nothing, exactly as in the plan.
-List<EpgSearchHit> autoRecordRulePreviewMatches({
-  required AutoRecordRule rule,
-  required List<EpgSearchHit> hits,
-  required DateTime now,
-}) {
-  final matches = [
-    for (final hit in hits)
-      if (hit.event.start.isAfter(now) &&
-          autoRecordRuleMatches(rule, hit.event, channel: hit.channel))
-        hit,
-  ]..sort((a, b) => a.event.start.compareTo(b.event.start));
-  return matches;
-}
-
 /// Why a matched programme was not reserved.
 enum AutoRecordSkipReason {
   /// A reservation for this programme is already on
@@ -538,34 +497,11 @@ class AutoRecordPlannedSkip {
     required this.ruleIndex,
     required this.hit,
     required this.reason,
-    this.opponentTitle,
-    this.opponentStart,
-    this.opponentEnd,
-    this.onOtherUnit = false,
   });
 
   final int ruleIndex;
   final EpgSearchHit hit;
   final AutoRecordSkipReason reason;
-
-  /// A conflict's other side: the reservation the
-  /// programme overlapped — one already on the unit,
-  /// or one a stronger claim in the same check planned
-  /// first (its title and span are the planned
-  /// programme's). Null for a duplicate skip, which
-  /// has no other side: nothing else took the tuner,
-  /// the programme is simply held already.
-  final String? opponentTitle;
-  final DateTime? opponentStart;
-  final DateTime? opponentEnd;
-
-  /// A duplicate that is a duplicate because another
-  /// unit holds the reservation (the two-unit check's
-  /// [planAutoRecord.externalReservedKeys]), not
-  /// because this unit does. The check result keeps
-  /// the two apart, so a household duplicate never
-  /// reads as this unit's own double-booking.
-  final bool onOtherUnit;
 }
 
 /// The outcome of one planning pass.
@@ -626,15 +562,8 @@ AutoRecordPlan planAutoRecord({
     for (var i = 0; i < rules.length; i++)
       if (rules[i].enabled) i,
   ];
-  // The spans that hold the tuner, each with the
-  // title of what holds it: a conflict skip names the
-  // first of these it overlaps as its other side (see
-  // AutoRecordPlannedSkip.opponentTitle), so the busy
-  // list carries the titles from the start — the
-  // unit's reservations first, then, as planning
-  // proceeds, this check's own planned programmes.
-  final busy = <({DateTime start, DateTime end, String title})>[
-    for (final s in existing) (start: s.start, end: s.end, title: s.title ?? ''),
+  final busy = <({DateTime start, DateTime end})>[
+    for (final s in existing) (start: s.start, end: s.end),
   ];
   final reservedKeys = <String>{
     for (final s in existing)
@@ -702,7 +631,6 @@ AutoRecordPlan planAutoRecord({
             ruleIndex: ruleIndex,
             hit: hit,
             reason: AutoRecordSkipReason.alreadyReserved,
-            onOtherUnit: true,
           ),
         );
         continue;
@@ -717,27 +645,14 @@ AutoRecordPlan planAutoRecord({
         );
         continue;
       }
-      // The first busy span the programme overlaps is
-      // its conflict's other side: the unit's own
-      // reservations stand first in the list, so a
-      // programme held twice over names the standing
-      // reservation before this check's own plans.
-      ({DateTime start, DateTime end, String title})? opponent;
-      for (final span in busy) {
-        if (_overlaps(event.start, event.end, span.start, span.end)) {
-          opponent = span;
-          break;
-        }
-      }
-      if (opponent != null) {
+      if (busy.any(
+        (span) => _overlaps(event.start, event.end, span.start, span.end),
+      )) {
         skips.add(
           AutoRecordPlannedSkip(
             ruleIndex: ruleIndex,
             hit: hit,
             reason: AutoRecordSkipReason.conflict,
-            opponentTitle: opponent.title,
-            opponentStart: opponent.start,
-            opponentEnd: opponent.end,
           ),
         );
         continue;
@@ -746,213 +661,9 @@ AutoRecordPlan planAutoRecord({
         AutoRecordPlannedReservation(ruleIndex: ruleIndex, hit: hit),
       );
       if (rules[ruleIndex].onceOnly) onceSatisfied.add(ruleIndex);
-      busy.add((start: event.start, end: event.end, title: event.title ?? ''));
+      busy.add((start: event.start, end: event.end));
       reservedKeys.add(key);
     }
   }
   return AutoRecordPlan(reservations: reservations, skips: skips);
-}
-
-/// How many conflict entries one stored check result
-/// keeps (owner request 2026-12-03: the viewer wants
-/// to see what a check left unrecorded, and why). A
-/// check over an eight-day guide with a broad genre
-/// rule can conflict more programmes than anyone will
-/// scroll through; the result keeps the first
-/// [autoRecordCheckConflictCap] in check order and
-/// the full count beside them (see
-/// [AutoRecordCheckResult.conflictTotal]), so the
-/// total is never understated — only the listing is
-/// folded.
-const int autoRecordCheckConflictCap = 50;
-
-/// One programme a check left unrecorded over a
-/// conflict, with the reservation it conflicted with:
-/// the pair the result screen shows side by side, so
-/// the viewer can see not just that the tuner was
-/// taken, but by what.
-class AutoRecordCheckConflict {
-  const AutoRecordCheckConflict({
-    required this.title,
-    required this.channelName,
-    required this.start,
-    required this.end,
-    required this.ruleText,
-    required this.opponentTitle,
-    required this.opponentStart,
-    required this.opponentEnd,
-    required this.regName,
-  });
-
-  /// Programme title ('' when the event carried none).
-  final String title;
-  final String channelName;
-  final DateTime start;
-  final DateTime end;
-
-  /// The rule that claimed the programme, in words
-  /// (autoRecordRuleText's form).
-  final String ruleText;
-
-  /// The other side: the reservation already on the
-  /// unit, a programme a stronger claim in the same
-  /// check planned first, or the reservation the unit
-  /// itself reported when the create was attempted.
-  /// Title '' when the other side carried none.
-  final String opponentTitle;
-  final DateTime opponentStart;
-  final DateTime opponentEnd;
-
-  /// The unit the check ran on (its friendly name).
-  final String regName;
-
-  Map<String, dynamic> toJson() => {
-    'title': title,
-    'channel': channelName,
-    'start': start.toIso8601String(),
-    'end': end.toIso8601String(),
-    'rule': ruleText,
-    'oppTitle': opponentTitle,
-    'oppStart': opponentStart.toIso8601String(),
-    'oppEnd': opponentEnd.toIso8601String(),
-    'reg': regName,
-  };
-
-  /// Parses one stored conflict; null when the shape
-  /// is not one this version wrote (the entry is
-  /// dropped, the rest of the result still reads).
-  static AutoRecordCheckConflict? fromJson(Object? value) {
-    if (value is! Map<String, dynamic>) return null;
-    final start = DateTime.tryParse(value['start'] as String? ?? '');
-    final end = DateTime.tryParse(value['end'] as String? ?? '');
-    final oppStart = DateTime.tryParse(value['oppStart'] as String? ?? '');
-    final oppEnd = DateTime.tryParse(value['oppEnd'] as String? ?? '');
-    if (start == null || end == null || oppStart == null || oppEnd == null) {
-      return null;
-    }
-    return AutoRecordCheckConflict(
-      title: value['title'] as String? ?? '',
-      channelName: value['channel'] as String? ?? '',
-      start: start,
-      end: end,
-      ruleText: value['rule'] as String? ?? '',
-      opponentTitle: value['oppTitle'] as String? ?? '',
-      opponentStart: oppStart,
-      opponentEnd: oppEnd,
-      regName: value['reg'] as String? ?? '',
-    );
-  }
-}
-
-/// The stored outcome of one whole check (owner
-/// request 2026-12-03): when it ran, what it reserved,
-/// and what it left alone — with the conflicts kept in
-/// full (programme and other side), and the two kinds
-/// of duplicate kept as counts apart from them. A
-/// duplicate is not a conflict: the programme is held
-/// already, by this unit ([alreadyReserved]) or by
-/// another unit in the household
-/// ([otherUnitReserved]), and no tuner time was lost
-/// to anything. Only the newest check is stored; the
-/// next check replaces it.
-class AutoRecordCheckResult {
-  const AutoRecordCheckResult({
-    required this.checkedAt,
-    this.reserved = 0,
-    this.auto = 0,
-    this.errors = 0,
-    this.alreadyReserved = 0,
-    this.otherUnitReserved = 0,
-    this.conflictTotal = 0,
-    this.conflicts = const [],
-  });
-
-  final DateTime checkedAt;
-
-  /// Reservations the rules created in this check.
-  final int reserved;
-
-  /// Reservations the auto pick created (kept apart,
-  /// as in the run summary).
-  final int auto;
-
-  final int errors;
-
-  /// Matched programmes skipped because this unit
-  /// already holds them.
-  final int alreadyReserved;
-
-  /// Matched programmes skipped because another unit
-  /// holds them.
-  final int otherUnitReserved;
-
-  /// Every conflict the check met, counted before the
-  /// stored list's cap: [conflicts] holds the first
-  /// [autoRecordCheckConflictCap] of them.
-  final int conflictTotal;
-
-  final List<AutoRecordCheckConflict> conflicts;
-
-  /// Conflicts the stored list folds into the count
-  /// alone.
-  int get conflictsFolded => conflictTotal - conflicts.length;
-
-  Map<String, dynamic> toJson() => {
-    'at': checkedAt.toIso8601String(),
-    'reserved': reserved,
-    'auto': auto,
-    'errors': errors,
-    'dup': alreadyReserved,
-    'otherDup': otherUnitReserved,
-    'conflictTotal': conflictTotal,
-    'conflicts': [for (final c in conflicts) c.toJson()],
-  };
-
-  /// Parses a stored result; null when the shape is
-  /// not one this version wrote — above all when the
-  /// check time does not parse, since a result without
-  /// its time cannot be told from a stale one.
-  static AutoRecordCheckResult? fromJson(Object? value) {
-    if (value is! Map<String, dynamic>) return null;
-    final at = DateTime.tryParse(value['at'] as String? ?? '');
-    if (at == null) return null;
-    int count(String key) {
-      final v = value[key];
-      return v is int && v > 0 ? v : 0;
-    }
-
-    final storedConflicts = value['conflicts'];
-    return AutoRecordCheckResult(
-      checkedAt: at,
-      reserved: count('reserved'),
-      auto: count('auto'),
-      errors: count('errors'),
-      alreadyReserved: count('dup'),
-      otherUnitReserved: count('otherDup'),
-      conflictTotal: count('conflictTotal'),
-      conflicts: [
-        if (storedConflicts is List)
-          for (final entry in storedConflicts)
-            ?AutoRecordCheckConflict.fromJson(entry),
-      ].take(autoRecordCheckConflictCap).toList(),
-    );
-  }
-}
-
-/// The stored form of one check result: one JSON
-/// object. Decoding never throws — an unreadable
-/// store reads as no result (see
-/// [AutoRecordCheckResult.fromJson]).
-String encodeAutoRecordCheckResult(AutoRecordCheckResult result) =>
-    jsonEncode(result.toJson());
-
-AutoRecordCheckResult? decodeAutoRecordCheckResult(String? stored) {
-  if (stored == null || stored.isEmpty) return null;
-  final Object? decoded;
-  try {
-    decoded = jsonDecode(stored);
-  } on FormatException {
-    return null;
-  }
-  return AutoRecordCheckResult.fromJson(decoded);
 }

@@ -144,42 +144,6 @@ bool Win32Window::Create(const std::wstring& title,
     return false;
   }
 
-  // Open centered in the work area of the monitor the
-  // window was created on (owner report 2026-12-03: with
-  // the fixed origin in main.cpp the window opened
-  // pushed against the left edge of the screen, half off
-  // it on the owner's machine). The origin main.cpp
-  // passes now only chooses the monitor; the size is
-  // untouched. A window larger than the work area keeps
-  // the work area's top-left corner, so it can never open
-  // with an edge off the screen. The move happens before
-  // the window is shown (Show runs on the first frame),
-  // so it never flashes at the old spot.
-  MONITORINFO monitor_info{};
-  monitor_info.cbSize = sizeof(monitor_info);
-  if (GetMonitorInfo(monitor, &monitor_info)) {
-    RECT window_rect{};
-    if (GetWindowRect(window, &window_rect)) {
-      const LONG work_width =
-          monitor_info.rcWork.right - monitor_info.rcWork.left;
-      const LONG work_height =
-          monitor_info.rcWork.bottom - monitor_info.rcWork.top;
-      const LONG window_width = window_rect.right - window_rect.left;
-      const LONG window_height = window_rect.bottom - window_rect.top;
-      LONG centered_x = monitor_info.rcWork.left + (work_width - window_width) / 2;
-      LONG centered_y =
-          monitor_info.rcWork.top + (work_height - window_height) / 2;
-      if (centered_x < monitor_info.rcWork.left) {
-        centered_x = monitor_info.rcWork.left;
-      }
-      if (centered_y < monitor_info.rcWork.top) {
-        centered_y = monitor_info.rcWork.top;
-      }
-      SetWindowPos(window, nullptr, centered_x, centered_y, 0, 0,
-                   SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-  }
-
   UpdateTheme(window);
 
   return OnCreate();

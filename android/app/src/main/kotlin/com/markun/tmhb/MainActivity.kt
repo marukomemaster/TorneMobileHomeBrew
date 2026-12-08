@@ -1,13 +1,11 @@
 package com.markun.tmhb
 
 import android.Manifest
-import android.app.PictureInPictureParams
 import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -15,7 +13,6 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
-import android.util.Rational
 import android.view.WindowManager
 import android.system.ErrnoException
 import android.system.Os
@@ -42,7 +39,6 @@ class MainActivity : FlutterActivity() {
     private var pendingDownloadsScanResult: MethodChannel.Result? = null
     private var pendingLogExportFiles: List<Map<String, Any>>? = null
     private var pendingLogExportResult: MethodChannel.Result? = null
-    private var pipChannel: MethodChannel? = null
     private var akeEventSink: EventChannel.EventSink? = null
     private val akeConnections = mutableMapOf<Int, AkeSocketConnection>()
     private val akeExecutor = Executors.newCachedThreadPool()
@@ -152,55 +148,6 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, EXTERNAL_BROWSER_CHANNEL)
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    // Opening nasne HOME in the external browser
-                    // (owner request 2026-11-26): a plain
-                    // ACTION_VIEW on the URL the Dart side built;
-                    // no browser present surfaces as an error
-                    // the settings screen can show.
-                    "openUrl" -> {
-                        val url = call.argument<String>("url")
-                        if (url == null) {
-                            result.error("invalid_args", "missing url", null)
-                        } else {
-                            try {
-                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                result.success(null)
-                            } catch (e: Exception) {
-                                result.error("open_failed", e.message, null)
-                            }
-                        }
-                    }
-                    else -> result.notImplemented()
-                }
-            }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, REMOTE_CAST_RESIDENT_CHANNEL)
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "startResident" -> result.success(startResidentService())
-                    "stopResident" -> result.success(stopResidentService())
-                    "bringToFront" -> result.success(bringAppToFront())
-                    "isResident" -> result.success(isResidentServiceRunning())
-                    else -> result.notImplemented()
-                }
-            }
-        // Kept in a field, not a local: the activity's
-        // PiP callback below reports mode changes back
-        // over this same channel.
-        pipChannel = MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            PICTURE_IN_PICTURE_CHANNEL,
-        ).apply {
-            setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "isSupported" -> result.success(isPictureInPictureSupported())
-                    "enter" -> result.success(enterPictureInPicture())
-                    else -> result.notImplemented()
-                }
-            }
-        }
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, AKE_SOCKET_EVENTS_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -215,119 +162,6 @@ class MainActivity : FlutterActivity() {
 
     private fun emitAkeEvent(event: Map<String, Any?>) {
         mainHandler.post { akeEventSink?.success(event) }
-    }
-
-    // Resident mode for the TV edition's cast receiver
-    // (owner request 2026-12-01): the foreground service
-    // that keeps this process alive is implemented in the
-    // TV flavor's source set and declared only in that
-    // flavor's manifest, so it is addressed by component
-    // name — in the standard edition the component does
-    // not exist and the starts answer false. The Dart
-    // side (lib/app/resident_service.dart) calls this
-    // bridge only on the TV edition and logs every answer.
-    private fun residentServiceIntent(): Intent =
-        Intent().setClassName(packageName, RESIDENT_SERVICE_CLASS)
-
-    private fun startResidentService(): Boolean =
-        try {
-            ContextCompat.startForegroundService(this, residentServiceIntent())
-            true
-        } catch (e: Exception) {
-            false
-        }
-
-    private fun stopResidentService(): Boolean =
-        try {
-            stopService(residentServiceIntent())
-        } catch (e: Exception) {
-            false
-        }
-
-    // Brings this app's task forward for a cast command
-    // that arrived while the app was in the background.
-    // Dispatching the intent is all the platform side can
-    // promise: background activity starts are restricted
-    // on Android 10+, and a refusal surfaces here as an
-    // exception or, on some systems, as a silently dropped
-    // start — the Dart side confirms the arrival through
-    // the lifecycle either way and holds the command for
-    // the next resume when the app stays in the back.
-    private fun bringAppToFront(): Boolean =
-        try {
-            val intent = Intent(this, MainActivity::class.java).apply {
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                )
-            }
-            startActivity(intent)
-            true
-        } catch (e: Exception) {
-            false
-        }
-
-    // The service records its own running state (the
-    // RESIDENT_* names here and the service's PREFS_NAME /
-    // RUNNING_KEY there must stay in step).
-    private fun isResidentServiceRunning(): Boolean =
-        getSharedPreferences(RESIDENT_PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(RESIDENT_RUNNING_KEY, false)
-
-    // Picture-in-Picture (owner request 2026-12-03): the
-    // portrait live layout's PinP button asks over the
-    // bridge to shrink the activity into a floating
-    // window, and the platform reports the mode going on
-    // and off through onPictureInPictureModeChanged
-    // below, so the Dart side can drop its panels while
-    // the window is picture-only and restore them on the
-    // way back. Entry is button-started only; nothing
-    // here auto-enters on the home button.
-    //
-    // PiP exists from API 26 and only where the device
-    // advertises the feature (phones; TV devices do
-    // not). Both conditions are checked before any
-    // PiP-only API is touched — the params builder and
-    // the mode entry are API 26 surface — and a refusal
-    // (the activity not in a state to enter, a vendor
-    // denial) answers a plain false, never an exception
-    // the Dart side must expect. The manifest declaration
-    // that lets the platform honour the request lives in
-    // the standard flavor's overlay (src/standard), so
-    // the TV edition's build does not declare PiP even
-    // though this bridge is compiled into it; the
-    // feature check is what answers false there.
-    private fun isPictureInPictureSupported(): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-
-    private fun enterPictureInPicture(): Boolean {
-        if (!isPictureInPictureSupported()) return false
-        return try {
-            val params = PictureInPictureParams.Builder()
-                // The broadcast picture's shape: the same
-                // 16:9 stage the portrait layout puts it on.
-                .setAspectRatio(Rational(16, 9))
-                .build()
-            enterPictureInPictureMode(params)
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    // The mode callback's two-argument form is API 26
-    // surface like the rest of PiP; on the older systems
-    // the TV flavor still runs on, the platform simply
-    // never dispatches it.
-    override fun onPictureInPictureModeChanged(
-        isInPictureInPictureMode: Boolean,
-        newConfig: Configuration,
-    ) {
-        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        pipChannel?.invokeMethod(
-            "onPictureInPictureModeChanged",
-            isInPictureInPictureMode,
-        )
     }
 
     // SSDP M-SEARCH responses arrive as Wi-Fi multicast; without this
@@ -658,12 +492,6 @@ class MainActivity : FlutterActivity() {
         private const val AKE_SOCKET_CHANNEL = "com.markun.tmhb/ake_socket"
         private const val AKE_SOCKET_EVENTS_CHANNEL = "com.markun.tmhb/ake_socket_events"
         private const val CREDENTIAL_DOWNLOADS_CHANNEL = "com.markun.tmhb/credential_downloads"
-        private const val EXTERNAL_BROWSER_CHANNEL = "com.markun.tmhb/external_browser"
-        private const val REMOTE_CAST_RESIDENT_CHANNEL = "com.markun.tmhb/remote_cast_resident"
-        private const val PICTURE_IN_PICTURE_CHANNEL = "com.markun.tmhb/picture_in_picture"
-        private const val RESIDENT_SERVICE_CLASS = "com.markun.tmhb.RemoteCastResidentService"
-        private const val RESIDENT_PREFS_NAME = "tmhb_remote_cast_resident"
-        private const val RESIDENT_RUNNING_KEY = "running"
         private const val REQUEST_READ_EXTERNAL_STORAGE = 7411
         private const val REQUEST_WRITE_EXTERNAL_STORAGE = 7412
         private const val LOG_EXPORT_DIRECTORY_NAME = "tmhb-log"

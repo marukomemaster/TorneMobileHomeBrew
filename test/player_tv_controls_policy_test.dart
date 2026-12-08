@@ -13,14 +13,8 @@ void main() {
   TvRemoteKeyAction action({
     required bool visible,
     bool live = false,
-    bool outside = false,
     required LogicalKeyboardKey key,
-  }) => tvRemoteKeyAction(
-    controlsVisible: visible,
-    live: live,
-    key: key,
-    focusOutsideControls: outside,
-  );
+  }) => tvRemoteKeyAction(controlsVisible: visible, live: live, key: key);
 
   group('while the controls are hidden', () {
     test('a D-pad key raises the controls on a recording', () {
@@ -69,96 +63,6 @@ void main() {
         action(visible: false, key: LogicalKeyboardKey.goBack),
         TvRemoteKeyAction.pass,
       );
-    });
-
-    group('and focus is outside the controls (the app bar)', () {
-      test('the app bar keeps its keys; down alone raises the controls', () {
-        for (final key in [
-          LogicalKeyboardKey.arrowUp,
-          LogicalKeyboardKey.arrowLeft,
-          LogicalKeyboardKey.arrowRight,
-          LogicalKeyboardKey.select,
-          LogicalKeyboardKey.enter,
-          LogicalKeyboardKey.numpadEnter,
-        ]) {
-          expect(
-            action(visible: false, outside: true, key: key),
-            TvRemoteKeyAction.pass,
-            reason: '$key',
-          );
-        }
-        expect(
-          action(
-            visible: false,
-            outside: true,
-            key: LogicalKeyboardKey.arrowDown,
-          ),
-          TvRemoteKeyAction.showControls,
-        );
-      });
-
-      test('on live viewing up and down still belong to zapping', () {
-        expect(
-          action(
-            visible: false,
-            live: true,
-            outside: true,
-            key: LogicalKeyboardKey.arrowDown,
-          ),
-          TvRemoteKeyAction.pass,
-        );
-        expect(
-          action(
-            visible: false,
-            live: true,
-            outside: true,
-            key: LogicalKeyboardKey.arrowUp,
-          ),
-          TvRemoteKeyAction.pass,
-        );
-        // Side keys and OK pass too: the app bar's own
-        // traversal and activation keep them.
-        expect(
-          action(
-            visible: false,
-            live: true,
-            outside: true,
-            key: LogicalKeyboardKey.arrowLeft,
-          ),
-          TvRemoteKeyAction.pass,
-        );
-        expect(
-          action(
-            visible: false,
-            live: true,
-            outside: true,
-            key: LogicalKeyboardKey.enter,
-          ),
-          TvRemoteKeyAction.pass,
-        );
-      });
-
-      test('media keys still act from the app bar', () {
-        expect(
-          action(
-            visible: false,
-            outside: true,
-            key: LogicalKeyboardKey.mediaPlayPause,
-          ),
-          TvRemoteKeyAction.togglePlayPause,
-        );
-      });
-
-      test('while the controls are up the flag changes nothing', () {
-        expect(
-          action(visible: true, outside: true, key: LogicalKeyboardKey.arrowUp),
-          TvRemoteKeyAction.poke,
-        );
-        expect(
-          action(visible: true, outside: true, key: LogicalKeyboardKey.enter),
-          TvRemoteKeyAction.poke,
-        );
-      });
     });
   });
 
@@ -258,48 +162,5 @@ void main() {
     // claiming it would eat the D-pad navigation itself.
     expect(tvRemoteKeyActionClaims(TvRemoteKeyAction.poke), isFalse);
     expect(tvRemoteKeyActionClaims(TvRemoteKeyAction.pass), isFalse);
-  });
-
-  group('automatic fullscreen entry (owner request 2026-11-28)', () {
-    test('the TV variant enters fullscreen as playback opens', () {
-      expect(
-        shouldAutoEnterFullscreen(
-          tvVariant: true,
-          alreadyFullscreen: false,
-          alreadyRequested: false,
-        ),
-        isTrue,
-      );
-    });
-
-    test('the standard variant never does', () {
-      expect(
-        shouldAutoEnterFullscreen(
-          tvVariant: false,
-          alreadyFullscreen: false,
-          alreadyRequested: false,
-        ),
-        isFalse,
-      );
-    });
-
-    test('already fullscreen, or already asked once, stays out', () {
-      expect(
-        shouldAutoEnterFullscreen(
-          tvVariant: true,
-          alreadyFullscreen: true,
-          alreadyRequested: false,
-        ),
-        isFalse,
-      );
-      expect(
-        shouldAutoEnterFullscreen(
-          tvVariant: true,
-          alreadyFullscreen: false,
-          alreadyRequested: true,
-        ),
-        isFalse,
-      );
-    });
   });
 }

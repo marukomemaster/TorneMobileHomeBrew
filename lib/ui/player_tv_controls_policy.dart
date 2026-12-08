@@ -73,28 +73,10 @@ enum TvRemoteKeyAction {
 /// zapping (the player screen's own key handler) while the
 /// controls are hidden, so they pass; once the controls
 /// are up they are ordinary navigation and only poke.
-///
-/// [focusOutsideControls] says the remote's focus sits
-/// somewhere outside the controls' own subtree — up in
-/// the player screen's app bar, whose actions the viewer
-/// climbed to while the bar was up (owner report
-/// 2026-11-29). While the controls are hidden in that
-/// state, the app bar keeps its keys: its own traversal
-/// moves between its actions, and claiming a key here
-/// would raise the bar and drag focus back down on every
-/// press. The one exception is down, the way back: it
-/// raises the controls. On live viewing down never gets
-/// that far — it passed to zapping above, as it always
-/// has; a live viewer returns from the app bar with a
-/// media key instead, which raises the bar from anywhere.
-/// While the controls are visible the flag changes
-/// nothing: navigation pokes, and traversal itself
-/// carries focus between the bar and the app bar.
 TvRemoteKeyAction tvRemoteKeyAction({
   required bool controlsVisible,
   required bool live,
   required LogicalKeyboardKey key,
-  bool focusOutsideControls = false,
 }) {
   if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
     return controlsVisible
@@ -126,11 +108,6 @@ TvRemoteKeyAction tvRemoteKeyAction({
             key == LogicalKeyboardKey.arrowDown)) {
       return TvRemoteKeyAction.pass;
     }
-    if (focusOutsideControls) {
-      return key == LogicalKeyboardKey.arrowDown
-          ? TvRemoteKeyAction.showControls
-          : TvRemoteKeyAction.pass;
-    }
     return TvRemoteKeyAction.showControls;
   }
   return TvRemoteKeyAction.pass;
@@ -152,17 +129,3 @@ bool tvRemoteKeyActionClaims(TvRemoteKeyAction action) => switch (action) {
   TvRemoteKeyAction.skipBackward => true,
   TvRemoteKeyAction.poke || TvRemoteKeyAction.pass => false,
 };
-
-/// Whether the player screen should put the video into
-/// fullscreen on its own as playback opens (owner request
-/// 2026-11-28: on the TV, playback should simply start
-/// fullscreen — reaching for the bar's fullscreen button
-/// first is one step too many). TV variant only, only
-/// until it has been asked for once (the viewer who
-/// leaves fullscreen by hand is not dragged back), and
-/// never when the video is already fullscreen.
-bool shouldAutoEnterFullscreen({
-  required bool tvVariant,
-  required bool alreadyFullscreen,
-  required bool alreadyRequested,
-}) => tvVariant && !alreadyFullscreen && !alreadyRequested;

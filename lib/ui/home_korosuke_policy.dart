@@ -56,7 +56,6 @@ class KorosukeLogLine {
     required this.createdReservation,
     required this.byAutoPick,
     required this.title,
-    this.sawConflict = false,
   });
 
   /// When the check that wrote the line ran. One check
@@ -79,10 +78,6 @@ class KorosukeLogLine {
   /// The reserved programme's title ('' when the line
   /// carried none).
   final String title;
-
-  /// The line reports a programme the check left
-  /// unrecorded over a conflict.
-  final bool sawConflict;
 }
 
 /// What the latest check on the unit [regName] reserved,
@@ -110,38 +105,6 @@ class KorosukeLogLine {
     }
   }
   return null;
-}
-
-/// How many programmes the latest check on [regName]
-/// left unrecorded over a conflict (owner request
-/// 2026-12-03), counted over the same batch and window
-/// as [korosukeLatestCheckReservation]: the conflict
-/// lines sharing the unit's newest [KorosukeLogLine.at].
-/// Null when the unit has no batch inside the window —
-/// an old check's conflicts are not news — and zero
-/// when the newest batch met none, which drops the
-/// bubble line just the same. A check that wrote no
-/// lines at all leaves the previous batch standing,
-/// the standing caveat of the log-derived facts.
-int? korosukeLatestCheckConflictCount(
-  List<KorosukeLogLine> lines, {
-  required String regName,
-  required DateTime now,
-}) {
-  DateTime? latestAt;
-  for (final line in lines) {
-    if (line.regName != regName) continue;
-    if (latestAt == null || line.at.isAfter(latestAt)) latestAt = line.at;
-  }
-  if (latestAt == null) return null;
-  if (now.difference(latestAt) > korosukeLatestCheckWindow) return null;
-  var count = 0;
-  for (final line in lines) {
-    if (line.regName == regName && line.at == latestAt && line.sawConflict) {
-      count++;
-    }
-  }
-  return count;
 }
 
 /// Today's remaining reservations out of [schedules]:
@@ -545,7 +508,6 @@ class KorosukeFacts {
   const KorosukeFacts({
     this.autoRecordedTitle,
     this.autoRecordedByAutoPick = false,
-    this.autoRecordConflictCount,
     this.newProgrammeStart,
     this.newProgrammeTitle,
     this.castPerformerName,
@@ -564,12 +526,6 @@ class KorosukeFacts {
 
   /// That reservation was the auto pick's, not a rule's.
   final bool autoRecordedByAutoPick;
-
-  /// Programmes the latest auto record check left
-  /// unrecorded over a conflict (see
-  /// [korosukeLatestCheckConflictCount]); null when no
-  /// recent check batch is known.
-  final int? autoRecordConflictCount;
 
   /// The next new programme in the held guide (see
   /// [korosukeNewProgramme]).
@@ -598,8 +554,7 @@ class KorosukeFacts {
 }
 
 /// The bubble's lines for [facts] at [now], in priority
-/// order: what a check just reserved, what the check
-/// left unrecorded over a conflict, the next new
+/// order: what a check just reserved, the next new
 /// programme, the next programme with a familiar face,
 /// today's reservations, unwatched recordings, a low
 /// disk, and always the time-of-day greeting last.
@@ -612,15 +567,6 @@ List<String> korosukeLines(KorosukeFacts facts, DateTime now) {
           ? 'おまかせ自動録画で『$autoTitle』を予約しといたナリ'
           : 'おまかせで『$autoTitle』を予約しといたナリ',
     );
-  }
-  // The same check's other news, right after its
-  // reservations: what it had to leave unrecorded.
-  // The detail (which programmes, against what) lives
-  // on the rules screen's check result; the bubble
-  // only carries the count.
-  final conflictCount = facts.autoRecordConflictCount;
-  if (conflictCount != null && conflictCount > 0) {
-    lines.add('おまかせ録画で $conflictCount 件、競合で見送ったナリ');
   }
   final newTitle = facts.newProgrammeTitle?.trim();
   final newStart = facts.newProgrammeStart;

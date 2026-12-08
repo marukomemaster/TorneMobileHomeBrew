@@ -12,26 +12,17 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/core.dart';
-import '../ui/startup_screen_policy.dart';
 import 'providers.dart';
 
 /// Tab indices of the app shell (plan 5.6; live viewing added
-/// in plan 39, programme search in 2026-12).
-///
-/// Programme search sits between the guide and settings so
-/// the content tabs keep the indices they have always had —
-/// the startup screen choice (ui/startup_screen_policy.dart)
-/// stores tab indices 0–4 by name and must keep opening the
-/// same screens. Settings moves from 5 to 6; every caller
-/// reaches it through this constant, never a literal.
+/// in plan 39).
 abstract final class AppTabs {
   static const int home = 0;
   static const int live = 1;
   static const int schedules = 2;
   static const int titles = 3;
   static const int epg = 4;
-  static const int search = 5;
-  static const int settings = 6;
+  static const int settings = 5;
 }
 
 /// The WebAPI broadcasting type of terrestrial digital (measured,
@@ -114,38 +105,11 @@ final selectedRegistrationProvider = Provider<RegisteredNasne?>((ref) {
 
 /// The current tab of the app shell; screens may request a switch
 /// (e.g. the home screen's "go register" prompt).
-///
-/// A cold start opens on the viewer's stored startup screen
-/// (ui/startup_screen_policy.dart): the build starts from the
-/// home tab, as it always has, and the stored choice replaces
-/// it as soon as the store read lands — unless the viewer has
-/// already picked a tab in this session, whose pick stands
-/// (the read is asynchronous, and a late landing must not yank
-/// a tab from under the viewer). Nothing else competes for the
-/// first tab: the TV edition's cast receiver, the one external
-/// source of navigation, pushes its player as a route above
-/// the shell and never routes through this index.
 class TabIndexNotifier extends Notifier<int> {
-  /// Whether the viewer (or a screen acting for them) has
-  /// picked a tab in this session. The startup application
-  /// must not override that pick when its store read lands.
-  bool _viewerSelected = false;
-
   @override
-  int build() {
-    final store = ref.watch(keyValueStoreProvider);
-    Future.microtask(() async {
-      final raw = await store.read(startupScreenStorageKey);
-      if (_viewerSelected) return;
-      state = startupTabIndexFor(raw);
-    });
-    return AppTabs.home;
-  }
+  int build() => AppTabs.home;
 
-  void select(int index) {
-    _viewerSelected = true;
-    state = index;
-  }
+  void select(int index) => state = index;
 }
 
 final tabIndexProvider = NotifierProvider<TabIndexNotifier, int>(

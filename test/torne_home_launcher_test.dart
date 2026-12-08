@@ -111,14 +111,14 @@ Future<ProviderContainer> _pumpHome(
 }
 
 void main() {
-  testWidgets('the launcher shows the five destinations, the side '
+  testWidgets('the launcher shows the four destinations, the side '
       'column and the HDD chip', (tester) async {
     await _pumpHome(tester, torne: true);
 
-    for (final label in ['TV', 'VIDEO', 'GUIDE', 'SEARCH', 'RANKING']) {
+    for (final label in ['TV', 'VIDEO', 'GUIDE', 'SEARCH']) {
       expect(find.text(label), findsOneWidget, reason: label);
     }
-    for (final label in ['テレビ', 'ビデオ', 'バングミヒョウ', 'バングミケンサク', 'ランキング']) {
+    for (final label in ['テレビ', 'ビデオ', 'バングミヒョウ', 'バングミケンサク']) {
       expect(find.text(label), findsOneWidget, reason: label);
     }
     // The side column: reservations, auto record, settings.
@@ -169,16 +169,16 @@ void main() {
     final bubbleBottom = tester.getBottomLeft(find.textContaining('ナリ')).dy;
     final tvTop = tester.getTopLeft(find.byIcon(Icons.tv)).dy;
     final gapAbove = tvTop - bubbleBottom;
-    final rankingBottom = tester
-        .getBottomLeft(find.byIcon(Icons.emoji_events))
-        .dy;
+    // The last big button is SEARCH in the light edition
+    // (no ranking button); it ends the group.
+    final lastBottom = tester.getBottomLeft(find.byIcon(Icons.search)).dy;
     final linkTop = tester.getTopLeft(find.text('本体情報を見る')).dy;
-    final gapBelow = linkTop - rankingBottom;
+    final gapBelow = linkTop - lastBottom;
     expect(gapAbove, greaterThan(60));
     expect(gapBelow, greaterThan(60));
     expect(gapAbove, lessThan(gapBelow * 2));
     expect(gapBelow, lessThan(gapAbove * 2));
-    expect((tvTop + rankingBottom) / 2, greaterThan(844 / 2));
+    expect((tvTop + lastBottom) / 2, greaterThan(844 / 2));
   });
 
   testWidgets('a short screen scrolls the launcher instead of '
@@ -186,7 +186,7 @@ void main() {
     await _pumpHome(tester, torne: true, size: const Size(390, 480));
 
     expect(tester.takeException(), isNull);
-    for (final label in ['TV', 'VIDEO', 'GUIDE', 'SEARCH', 'RANKING']) {
+    for (final label in ['TV', 'VIDEO', 'GUIDE', 'SEARCH']) {
       expect(find.text(label), findsOneWidget, reason: label);
     }
   });

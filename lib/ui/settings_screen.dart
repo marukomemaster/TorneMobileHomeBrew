@@ -10,11 +10,8 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../app/auto_pick_providers.dart';
 import '../app/auto_record_providers.dart';
-import '../app/remote_cast_providers.dart';
 import '../app/debug_log.dart';
-import '../app/external_browser.dart';
 import '../app/log_export.dart';
 import '../app/log_folder.dart';
 import '../app/log_share.dart';
@@ -23,18 +20,11 @@ import '../app/state.dart';
 import '../app/store_directory.dart';
 import '../core/core.dart';
 import 'auto_record_screen.dart';
-import 'ranking_screen.dart';
-import 'remote_cast_screen.dart';
 import 'dtcp_credential_screen.dart';
 import 'epg_hidden_genres_screen.dart';
 import 'error_messages.dart';
 import 'format.dart';
-import 'hidden_channels_screen.dart';
-import 'player_dialogue_policy.dart';
 import 'player_hwdec_policy.dart';
-import 'player_volume_policy.dart';
-import 'startup_screen_policy.dart';
-import 'subtitle_settings_screen.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
@@ -67,8 +57,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final selected = ref.watch(selectedRegistrationProvider);
     final debugSettings = ref.watch(debugSettingsProvider);
     final autoRecordRules = ref.watch(autoRecordRulesProvider);
-    final autoPickSettings = ref.watch(autoPickSettingsProvider);
-    final remoteCastTarget = ref.watch(remoteCastTargetProvider);
     final storeDir = ref.watch(storeDirectoryProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('設定')),
@@ -124,10 +112,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         const PopupMenuItem(
                           value: 'verify',
                           child: Text('登録を検証'),
-                        ),
-                        const PopupMenuItem(
-                          value: 'home',
-                          child: Text('nasne HOME を開く'),
                         ),
                         const PopupMenuItem(
                           value: 'remove',
@@ -239,17 +223,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ),
           ),
-          ListTile(
-            title: const Text('見ないチャンネル'),
-            subtitle: const Text('選んだチャンネルは TV視聴と番組表に表示されなくなります'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute<void>(
-                builder: (_) => const HiddenChannelsScreen(),
-              ),
-            ),
-          ),
           const Divider(),
           _sectionTitle(context, '再生'),
           Padding(
@@ -282,95 +255,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           // this round (plan 126); the desktop builds do not
           // show it.
           if (!isDesktopStorePlatform) const PlaybackBufferSetting(),
-          // The video decode mode is offered on Android and
-          // the desktop builds (plan 139; widened to desktop
-          // after the owner's Windows audio-only report,
-          // 2026-11-30): the player honours the stored mode
-          // on every platform, so the choice belongs wherever
-          // the decode path can be steered. iOS is the
-          // exception (see player_hwdec_policy.dart).
-          if (showsVideoHwdecSetting(
-            isAndroid: Platform.isAndroid,
-            isMacOS: Platform.isMacOS,
-            isLinux: Platform.isLinux,
-            isWindows: Platform.isWindows,
-          ))
-            const VideoHwdecSetting(),
-          // The volume boost follows the decode mode's
-          // platforms: it answers recordings that play far
-          // too quietly (movies, on the desktop builds
-          // above all), and the player applies the stored
-          // level before open wherever it can be chosen
-          // (see player_volume_policy.dart).
-          if (showsVolumeBoostSetting(
-            isAndroid: Platform.isAndroid,
-            isMacOS: Platform.isMacOS,
-            isLinux: Platform.isLinux,
-            isWindows: Platform.isWindows,
-          ))
-            const VolumeBoostSetting(),
-          // The dialogue enhancement follows the volume
-          // boost's platforms: it answers movies whose
-          // dialogue drowns under the music, and the
-          // player applies the stored choice before open
-          // wherever it can be chosen (see
-          // player_dialogue_policy.dart).
-          if (showsDialogueEnhanceSetting(
-            isAndroid: Platform.isAndroid,
-            isMacOS: Platform.isMacOS,
-            isLinux: Platform.isLinux,
-            isWindows: Platform.isWindows,
-          ))
-            const DialogueEnhanceSetting(),
-          // The subtitle display settings (owner request,
-          // 2026-12-02): the stored caption default and
-          // style, on a screen of their own with a style
-          // preview (see subtitle_settings_screen.dart).
-          // Offered on every platform: the choices steer
-          // the player's caption path wherever it runs,
-          // unlike the boost / dialogue choices above,
-          // whose scope follows the reports they answer.
-          ListTile(
-            title: const Text('字幕表示設定'),
-            subtitle: Text(
-              subtitleSettingsSummary(ref.watch(subtitleSettingsProvider)),
-            ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute<void>(
-                builder: (_) => const SubtitleSettingsScreen(),
-              ),
-            ),
-          ),
-          SwitchListTile(
-            title: const Text('CM自動スキップ'),
-            subtitle: const Text('録画再生で、短いチャプター区間をCMとみなして自動で飛ばします'),
-            value: ref.watch(cmAutoSkipProvider),
-            onChanged: (value) =>
-                ref.read(cmAutoSkipProvider.notifier).set(value),
-          ),
-          // Next-episode auto-play (owner request,
-          // 2026-12-02): the same series' next episode,
-          // read from the recorded titles, is offered
-          // just before a recording ends and started
-          // when it completes (see
-          // player_next_episode_policy.dart). On by
-          // default, the reference app's default.
-          SwitchListTile(
-            title: const Text('次話を自動連続再生'),
-            subtitle: const Text('録画再生の終了15秒前に次話を表示し、終わったら自動で次話を再生します'),
-            value: ref.watch(nextEpisodeAutoPlayProvider),
-            onChanged: (value) =>
-                ref.read(nextEpisodeAutoPlayProvider.notifier).set(value),
-          ),
-          const Divider(),
-          // The startup screen choice (owner request,
-          // 2026-12-02): an app-level behaviour, grouped
-          // after the playback section it sits next to in
-          // effect (the shell's first tab).
-          _sectionTitle(context, 'アプリ'),
-          const StartupScreenSetting(),
+          // The video decode mode is Android only this round
+          // (plan 139): the failure it answers is Android
+          // hardware's, and the desktop builds are out of
+          // scope (see player_hwdec_policy.dart).
+          if (Platform.isAndroid) const VideoHwdecSetting(),
           const Divider(),
           _sectionTitle(context, '録画再生 (DTCP-IP)'),
           ListTile(
@@ -478,55 +367,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.push(
               context,
-              MaterialPageRoute<void>(builder: (_) => const AutoRecordScreen()),
-            ),
-          ),
-          SwitchListTile(
-            title: const Text('おまかせ自動録画'),
-            subtitle: const Text('ルールに無い番組も、よく録る傾向から空き時間に自動で録画します'),
-            value: autoPickSettings.enabled,
-            onChanged: (value) =>
-                ref.read(autoPickSettingsProvider.notifier).setEnabled(value),
-          ),
-          ListTile(
-            title: const Text('ランキング'),
-            subtitle: const Text('よく録る傾向 ・ おすすめ番組 ・ 自動録画の候補'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute<void>(builder: (_) => const RankingScreen()),
+              MaterialPageRoute<void>(
+                builder: (_) => const AutoRecordScreen(),
+              ),
             ),
           ),
           const Divider(),
-          // Remote playback (owner request 2026-12-01):
-          // the TV edition receives, so its settings carry
-          // the pairing PIN a phone pairs with. The phone
-          // side's registration tile joins in the same
-          // place (remote_cast_screen.dart).
-          if (isTvVariant(context)) ...[
-            _sectionTitle(context, 'スマホからの再生'),
-            const RemoteCastReceiverSection(),
-            const Divider(),
-          ],
-          if (ref.watch(remoteCastSenderEnabledProvider)) ...[
-            _sectionTitle(context, 'TV リモコン'),
-            ListTile(
-              title: const Text('TV の登録'),
-              subtitle: Text(
-                remoteCastTarget == null
-                    ? 'Fire TV の torne mobile HB へ再生を送ります'
-                    : '登録済み: ${remoteCastTarget.host}',
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(
-                  builder: (_) => const RemoteCastTargetScreen(),
-                ),
-              ),
-            ),
-            const Divider(),
-          ],
           TvFocusAnchor(
             child: Padding(
               padding: EdgeInsets.all(16),
@@ -716,29 +562,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     await _registerDevice(device);
   }
 
-  /// Opens the unit's nasne HOME in the external browser
-  /// (owner request 2026-11-26). Failures are shown, not
-  /// swallowed — the same defensive line as the log actions
-  /// above: a tap that silently does nothing reads as a bug.
-  Future<void> _openNasneHome(RegisteredNasne reg) async {
-    final opener = ref.read(externalBrowserOpenerProvider);
-    try {
-      final outcome = await opener.open(nasneHomeUri(reg.host));
-      ref.read(diagLogProvider)(
-        DiagCategory.ui,
-        'nasne home open: outcome=${outcome.name} host=${reg.host}',
-      );
-      if (!mounted) return;
-      if (outcome == ExternalBrowserOpenOutcome.unsupported) {
-        showSnack(context, 'このプラットフォームではブラウザを開けません');
-      }
-    } catch (e) {
-      ref.read(diagLogProvider)(DiagCategory.ui, 'nasne home open failed: $e');
-      if (!mounted) return;
-      showSnack(context, 'nasne HOME を開けませんでした');
-    }
-  }
-
   Future<void> _onRegistrationAction(String action, RegisteredNasne reg) async {
     switch (action) {
       case 'select':
@@ -755,8 +578,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           if (!mounted) return;
           showSnack(context, userMessageForError(e));
         }
-      case 'home':
-        await _openNasneHome(reg);
       case 'remove':
         final ok = await confirmDialog(
           context,
@@ -826,10 +647,10 @@ class PlaybackBufferSetting extends ConsumerWidget {
 /// The video decode mode choice (plan 139): how much of the
 /// video decoding mpv may hand to the device's hardware
 /// decoder (see player_hwdec_policy.dart for the modes and
-/// the failure they answer). Shown on Android and the
-/// desktop builds — the settings screen gates it — where
-/// the hardware paths this steers live. The tile shows the
-/// mode in force; tapping opens the picker dialog.
+/// the failure they answer). Shown on Android only — the
+/// settings screen gates it — where the hardware paths this
+/// steers live. The tile shows the mode in force; tapping
+/// opens the picker dialog.
 class VideoHwdecSetting extends ConsumerWidget {
   const VideoHwdecSetting({super.key});
 
@@ -908,211 +729,6 @@ class VideoHwdecSetting extends ConsumerWidget {
     );
     if (picked != null && picked != current) {
       await ref.read(videoHwdecModeProvider.notifier).set(picked);
-    }
-  }
-}
-
-/// The volume boost choice: how far past the usual 100%
-/// a playback starts (see player_volume_policy.dart for
-/// the levels and why the reach past 100% lives in this
-/// setting rather than in the player's own controls).
-/// Shown on Android and the desktop builds — the settings
-/// screen gates it. The tile shows the level in force;
-/// tapping opens the picker dialog.
-class VolumeBoostSetting extends ConsumerWidget {
-  const VolumeBoostSetting({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final boost = ref.watch(volumeBoostProvider);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('音量ブースト', style: Theme.of(context).textTheme.titleSmall),
-          const SizedBox(height: 8),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(boost.shortLabel),
-            subtitle: Text(boost.description),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => _pickBoost(context, ref, boost),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '5.1ch の映画など、音が極端に小さい録画向けです。'
-            '引き上げるのは再生開始時の音量だけで、'
-            'プレイヤーの音量操作は従来通り 100% までです。'
-            '次の再生から反映されます。',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _pickBoost(
-    BuildContext context,
-    WidgetRef ref,
-    VolumeBoost current,
-  ) async {
-    final picked = await showDialog<VolumeBoost>(
-      context: context,
-      builder: (context) {
-        // TV: the level in force takes focus as the dialog
-        // opens, as in the decode mode picker (plan 134).
-        final tv = isTvVariant(context);
-        return AlertDialog(
-          title: const Text('音量ブースト'),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: ListView.builder(
-              shrinkWrap: true,
-              itemCount: VolumeBoost.values.length,
-              itemBuilder: (context, index) {
-                final boost = VolumeBoost.values[index];
-                return ListTile(
-                  autofocus: tv && boost == current,
-                  leading: Icon(
-                    boost == current
-                        ? Icons.radio_button_checked
-                        : Icons.radio_button_unchecked,
-                  ),
-                  title: Text(boost.shortLabel),
-                  subtitle: Text(boost.description),
-                  onTap: () => Navigator.pop(context, boost),
-                );
-              },
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('キャンセル'),
-            ),
-          ],
-        );
-      },
-    );
-    if (picked != null && picked != current) {
-      await ref.read(volumeBoostProvider.notifier).set(picked);
-    }
-  }
-}
-
-/// The dialogue enhancement toggle: whether playback
-/// runs the speech-band equalizer chain, which cuts
-/// the low-mid body and lifts the presence band so
-/// dialogue stands out from the music (see
-/// player_dialogue_policy.dart for the filter, the
-/// bundled-build survey behind its choice, and the
-/// failure it answers). Shown on Android and the
-/// desktop builds — the settings screen gates it. A
-/// plain switch: the filter is either in the audio
-/// chain or not.
-class DialogueEnhanceSetting extends ConsumerWidget {
-  const DialogueEnhanceSetting({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final enabled = ref.watch(dialogueEnhanceProvider);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('セリフを聞きやすく', style: Theme.of(context).textTheme.titleSmall),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('音響フィルタを有効にする'),
-            value: enabled,
-            onChanged: (value) =>
-                ref.read(dialogueEnhanceProvider.notifier).set(value),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '映画などで、音楽は聞こえるのにセリフが小さいときに、'
-            '声の帯域を持ち上げて聞き取りやすくします。'
-            '効果は作品によって異なり、音楽の厚みは少し抑えられます。'
-            '同梱の再生エンジンでフィルタが使えない場合は、'
-            '再生は通常どおり始まり、このフィルタだけが効きません。'
-            '音量ブーストと併用できます。次の再生から反映されます。',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// The startup screen choice (owner request, 2026-12-02):
-/// which tab a cold start opens on (see
-/// startup_screen_policy.dart for the choices and how
-/// the choice reaches the first tab). The tile shows
-/// the choice in force; tapping opens the picker
-/// dialog. Changing the choice never moves the tab on
-/// screen — it applies from the next launch, which the
-/// tile's subtitle says.
-class StartupScreenSetting extends ConsumerWidget {
-  const StartupScreenSetting({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final screen = ref.watch(startupScreenProvider);
-    return ListTile(
-      title: const Text('起動時に開く画面'),
-      subtitle: Text('現在：${screen.label}（次回起動時から反映されます）'),
-      trailing: const Icon(Icons.chevron_right),
-      onTap: () => _pickScreen(context, ref, screen),
-    );
-  }
-
-  Future<void> _pickScreen(
-    BuildContext context,
-    WidgetRef ref,
-    StartupScreen current,
-  ) async {
-    final picked = await showDialog<StartupScreen>(
-      context: context,
-      builder: (context) {
-        // TV: the choice in force takes focus as the
-        // dialog opens, as in the decode mode picker
-        // (plan 134).
-        final tv = isTvVariant(context);
-        return AlertDialog(
-          title: const Text('起動時に開く画面'),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: ListView.builder(
-              shrinkWrap: true,
-              itemCount: StartupScreen.values.length,
-              itemBuilder: (context, index) {
-                final screen = StartupScreen.values[index];
-                return ListTile(
-                  autofocus: tv && screen == current,
-                  leading: Icon(
-                    screen == current
-                        ? Icons.radio_button_checked
-                        : Icons.radio_button_unchecked,
-                  ),
-                  title: Text(screen.label),
-                  onTap: () => Navigator.pop(context, screen),
-                );
-              },
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('キャンセル'),
-            ),
-          ],
-        );
-      },
-    );
-    if (picked != null && picked != current) {
-      await ref.read(startupScreenProvider.notifier).select(picked);
     }
   }
 }

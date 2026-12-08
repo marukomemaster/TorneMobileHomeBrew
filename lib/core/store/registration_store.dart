@@ -6,6 +6,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import '../models/channel.dart';
 import '../models/device.dart';
@@ -196,26 +197,51 @@ class JsonFileKeyValueStore implements KeyValueStore {
   final File file;
   final _OperationQueue _queue = _OperationQueue();
 
+  /// Payload size at or above which JSON decoding / encoding
+  /// moves to a worker isolate (light edition, 2026-12-08).
+  /// The EPG cache file holds whole guides as JSON strings —
+  /// megabytes per band — and decoding or encoding one on the
+  /// UI isolate stalls it for seconds. The settings and
+  /// registration files are kilobytes and stay inline.
+  static const int _isolateJsonThreshold = 256 * 1024;
+
   Future<Map<String, String>> _readRaw() async {
     final source = await _readableSource(file);
     if (source == null) return {};
-    try {
-      final decoded = jsonDecode(await source.readAsString());
-      if (decoded is! Map) {
-        await _preserveCorruptFile(source);
-        return {};
-      }
-      return {
-        for (final e in decoded.entries) e.key.toString(): e.value.toString(),
-      };
-    } on FormatException {
+    final text = await source.readAsString();
+    final decoded = text.length >= _isolateJsonThreshold
+        ? await Isolate.run(() => _decodeJsonObject(text))
+        : _decodeJsonObject(text);
+    if (decoded == null) {
       await _preserveCorruptFile(source);
       return {};
     }
+    return {
+      for (final e in decoded.entries) e.key.toString(): e.value.toString(),
+    };
   }
 
-  Future<void> _writeRaw(Map<String, String> values) =>
-      _writeFileAtomically(file, jsonEncode(values));
+  /// The decoded top-level object, or null when the text is
+  /// not a JSON object (unparseable, or another JSON shape) —
+  /// the caller treats both as a corrupt file, as before.
+  static Map<dynamic, dynamic>? _decodeJsonObject(String text) {
+    try {
+      final decoded = jsonDecode(text);
+      return decoded is Map ? decoded : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Future<void> _writeRaw(Map<String, String> values) async {
+    // The encoded size tracks the values' total length; the
+    // estimate only decides where the encode runs.
+    final size = values.values.fold<int>(0, (sum, v) => sum + v.length);
+    final encoded = size >= _isolateJsonThreshold
+        ? await Isolate.run(() => jsonEncode(values))
+        : jsonEncode(values);
+    await _writeFileAtomically(file, encoded);
+  }
 
   @override
   Future<String?> read(String key) =>
@@ -332,6 +358,14 @@ class EpgGuideCache {
   ) async {
     final raw = await _kv.read(_key(host, broadcastingType));
     if (raw == null) return const {};
+    // Light edition (2026-12-08): decoding a band's whole
+    // accumulated guide (10^4 events for CS) and rebuilding
+    // the event objects runs on a worker isolate; on the UI
+    // isolate it stalled for seconds per band.
+    return Isolate.run(() => _decodeEvents(raw));
+  }
+
+  static Map<int, List<EpgEvent>> _decodeEvents(String raw) {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return const {};
@@ -351,8 +385,16 @@ class EpgGuideCache {
   }
 
   Future<void> save(String host, int broadcastingType, EpgGuide guide) async {
-    await _kv.write(
-      _key(host, broadcastingType),
+    // The encode half of the load-side note above: building
+    // the JSON of a whole band's events runs on a worker
+    // isolate (light edition, 2026-12-08).
+    final encoded = await Isolate.run(
+      () => _encodeGuide(broadcastingType, guide),
+    );
+    await _kv.write(_key(host, broadcastingType), encoded);
+  }
+
+  static String _encodeGuide(int broadcastingType, EpgGuide guide) =>
       jsonEncode({
         'broadcastingType': broadcastingType,
         'savedAt': DateTime.now().toIso8601String(),
@@ -363,9 +405,7 @@ class EpgGuideCache {
               'events': [for (final e in s.events) _eventToJson(e)],
             },
         ],
-      }),
-    );
-  }
+      });
 
   static Map<String, dynamic> _eventToJson(EpgEvent e) => {
     'eventId': e.eventId,

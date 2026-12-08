@@ -21,20 +21,13 @@
 ///    as the player screen's zap handler) watches for
 ///    remote keys and brings the controls up; what each key
 ///    means is player_tv_controls_policy's decision.
-///  * The bar that comes up is a traversal group of
-///    ordinary buttons: the play/pause button takes focus
-///    first (the primary action, as dialogs do on TV —
-///    plan 134), the D-pad walks the row, and the seek
-///    bar, when focused, seeks with left / right. The
-///    group is not a scope: traversal may climb out of
-///    the bar into the app bar above the video, whose
-///    actions the remote must reach too (owner report
-///    2026-11-29 — inside a scope they could never take
-///    focus at all). A parking focus node holds focus
-///    while the controls are hidden; the hide returns
-///    focus to it only when the remote is still inside
-///    the controls, never dragging it down out of the
-///    app bar.
+///  * The bar that comes up is a focus scope of ordinary
+///    buttons: the play/pause button takes focus first
+///    (the primary action, as dialogs do on TV — plan 134),
+///    the D-pad walks the row, and the seek bar, when
+///    focused, seeks with left / right. A parking focus
+///    node holds focus while the controls are hidden, so
+///    focus never wanders onto the app bar behind them.
 ///  * The controls hide again after [tvControlsHideDelay]
 ///    with no key press, or at once on the back key; the
 ///    hide returns focus to the parking node. A system back
@@ -43,11 +36,6 @@
 ///    controls first, the way TV players treat back.
 ///  * Media keys (play / pause / fast-forward / rewind)
 ///    act directly, with the controls coming up alongside.
-///  * In fullscreen, the heading rides at the top of the
-///    picture while the controls are up: fullscreen has
-///    no app bar to show what is playing, so the OK key
-///    that raises the controls raises the title with
-///    them (owner request 2026-11-28).
 ///
 /// The standard variant never builds this widget: it keeps
 /// the stock adaptive controls exactly as before.
@@ -59,9 +47,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'player_record_policy.dart';
 import 'player_seek_policy.dart';
-import 'player_speed_policy.dart';
 import 'player_tv_controls_policy.dart';
 
 /// The video controls the TV variant shows over the video:
@@ -91,11 +77,6 @@ class TvVideoControls extends StatefulWidget {
     required this.onSeek,
     required this.onToggleFullscreen,
     required this.isFullscreen,
-    required this.title,
-    this.onProgrammeAction,
-    this.programmeState = LiveProgrammeReservationState.none,
-    this.playbackRate = 1.0,
-    this.onSelectPlaybackRate,
   });
 
   /// The player's playing / position / duration streams,
@@ -149,56 +130,6 @@ class TvVideoControls extends StatefulWidget {
   /// build time for the fullscreen button's icon.
   final bool Function() isFullscreen;
 
-  /// The heading the player screen's app bar shows — a
-  /// recording's title, or the channel being watched.
-  /// While the controls are up in fullscreen it is shown
-  /// again at the top of the picture (owner request
-  /// 2026-11-28): fullscreen has no app bar, so the OK
-  /// key raising the controls is also how the viewer
-  /// asks what is playing. Outside fullscreen the app
-  /// bar already carries it, so the overlay stays out.
-  final String title;
-
-  /// Works on the programme now on air (live viewing
-  /// only; user-fork addition, 2026-11-26): the player
-  /// screen's programme action for the channel being
-  /// watched — recording it, or stopping it, following
-  /// [programmeState]. Null — recordings, and live
-  /// viewing whose channel carries no programme actions
-  /// — keeps the button out of the row. A press while a
-  /// record or stop is already in flight is held back by
-  /// the screen's own gate, so the button itself never
-  /// disables.
-  final VoidCallback? onProgrammeAction;
-
-  /// The reservation state of the programme being
-  /// watched, read at build time for the programme
-  /// button's label and icon (see player_record_policy):
-  /// the screen refreshes it as the state is reported,
-  /// and these controls rebuild with the screen.
-  final LiveProgrammeReservationState programmeState;
-
-  /// The playback rate in effect, read at build time for
-  /// the speed button's face (owner request 2026-11-29):
-  /// the screen owns the rate — this widget only shows
-  /// it, the way it shows [programmeState]. At normal
-  /// speed the button is the speed icon alone; any other
-  /// rate adds its label beside the icon, the app bar's
-  /// arrangement, so the viewer sees the state before
-  /// pressing anything.
-  final double playbackRate;
-
-  /// A press on the speed button, with the rate the press
-  /// asks for: the next offered rate after [playbackRate]
-  /// (see nextPlaybackSpeed — the button cycles rather
-  /// than opening a menu). Null keeps the button out of
-  /// the row entirely, the way a null [onProgrammeAction]
-  /// keeps the programme button out; live viewing never
-  /// shows it either (see canChangePlaybackSpeed), so the
-  /// screen passes its rate callback unconditionally and
-  /// the policy decides.
-  final void Function(double rate)? onSelectPlaybackRate;
-
   @override
   State<TvVideoControls> createState() => _TvVideoControlsState();
 }
@@ -213,24 +144,10 @@ class _TvVideoControlsState extends State<TvVideoControls> {
 
   /// Where focus rests while the controls are hidden: an
   /// inert node that only holds the place, skipped by
-  /// traversal. From it, the navigation keys raise the
-  /// bar again (see the policy) — the app bar above the
-  /// video is reached through the bar, by climbing out of
-  /// it while it is up, not by wandering from here.
+  /// traversal, so the D-pad cannot wander from it onto
+  /// the app bar behind the video.
   final FocusNode _parkingFocusNode = FocusNode(
     debugLabel: 'TvControlsParking',
-    skipTraversal: true,
-  );
-
-  /// The root of the controls' own focus subtree: it
-  /// never takes focus itself (traversal skips it), but
-  /// whether the remote's focus currently sits anywhere
-  /// inside the controls — the parking place, the bar —
-  /// or outside them, up in the app bar, is read from it.
-  /// The key policy and the hide path both ask (owner
-  /// report 2026-11-29).
-  final FocusNode _subtreeFocusNode = FocusNode(
-    debugLabel: 'TvControlsSubtree',
     skipTraversal: true,
   );
 
@@ -270,7 +187,6 @@ class _TvVideoControlsState extends State<TvVideoControls> {
       unawaited(subscription.cancel());
     }
     _parkingFocusNode.dispose();
-    _subtreeFocusNode.dispose();
     _playFocusNode.dispose();
     super.dispose();
   }
@@ -286,7 +202,6 @@ class _TvVideoControlsState extends State<TvVideoControls> {
       controlsVisible: _visible,
       live: widget.live,
       key: event.logicalKey,
-      focusOutsideControls: !_subtreeFocusNode.hasFocus,
     );
     switch (action) {
       case TvRemoteKeyAction.showControls:
@@ -337,24 +252,14 @@ class _TvVideoControlsState extends State<TvVideoControls> {
     }
   }
 
-  /// Puts the controls away. Focus that sits inside the
-  /// controls as the hide begins would be dropped by the
-  /// bar's unmount, so it returns to the parking node
-  /// once the bar is gone; focus that sits outside them —
-  /// up in the app bar (owner report 2026-11-29) — is the
-  /// viewer's place and is left exactly where it is.
-  /// Which of the two it is must be read before the
-  /// unmount: afterwards the inside case has already
-  /// fallen back and the two are indistinguishable.
+  /// Puts the controls away and returns focus to the
+  /// parking node once the bar has unmounted.
   void _hide() {
     _hideTimer?.cancel();
     if (!_visible) return;
-    final focusInside = _subtreeFocusNode.hasFocus;
     setState(() => _visible = false);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_visible && focusInside) {
-        _parkingFocusNode.requestFocus();
-      }
+      if (mounted && !_visible) _parkingFocusNode.requestFocus();
     });
   }
 
@@ -372,73 +277,30 @@ class _TvVideoControlsState extends State<TvVideoControls> {
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) _hide();
       },
-      child: Focus(
-        focusNode: _subtreeFocusNode,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // The parking place for focus while the controls
-            // are hidden (see _parkingFocusNode). It draws
-            // nothing and takes no pointer input; the remote
-            // reaches the controls through the key handler.
-            Focus(
-              focusNode: _parkingFocusNode,
-              autofocus: true,
-              child: const SizedBox.expand(),
-            ),
-            // The title at the top of the picture, up and
-            // down with the controls — in fullscreen only,
-            // where no app bar shows it (see [title]).
-            if (_visible && widget.isFullscreen())
-              Positioned(left: 0, right: 0, top: 0, child: _buildTitleBar()),
-            if (_visible)
-              Positioned(left: 0, right: 0, bottom: 0, child: _buildBar()),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// The title bar at the top of the picture: the heading
-  /// on a scrim that fades into the video, the mirror of
-  /// the transport bar's. Display only — it takes no
-  /// focus and no pointer input, so D-pad traversal in
-  /// the bar below is exactly as before.
-  Widget _buildTitleBar() {
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Colors.black87, Colors.transparent],
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(32, 20, 32, 36),
-        child: Text(
-          widget.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 20,
-            fontWeight: FontWeight.w500,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // The parking place for focus while the controls
+          // are hidden (see _parkingFocusNode). It draws
+          // nothing and takes no pointer input; the remote
+          // reaches the controls through the key handler.
+          Focus(
+            focusNode: _parkingFocusNode,
+            autofocus: true,
+            child: const SizedBox.expand(),
           ),
-        ),
+          if (_visible)
+            Positioned(left: 0, right: 0, bottom: 0, child: _buildBar()),
+        ],
       ),
     );
   }
 
   /// The transport bar: the seek row over the button row,
-  /// on a scrim that fades into the video. A traversal
-  /// group, not a scope (owner report 2026-11-29): the
-  /// group keeps the bar's own next / previous order, but
-  /// directional traversal is free to climb from the bar
-  /// into the app bar above the video and come back down
-  /// — a scope trapped it inside the bar, and the app
-  /// bar's actions could never take focus at all.
+  /// on a scrim that fades into the video. A focus scope
+  /// keeps D-pad traversal inside the bar while it is up.
   Widget _buildBar() {
-    return FocusTraversalGroup(
+    return FocusScope(
       child: DecoratedBox(
         decoration: const BoxDecoration(
           gradient: LinearGradient(
@@ -489,17 +351,12 @@ class _TvVideoControlsState extends State<TvVideoControls> {
     );
   }
 
-  /// The button row: chapter and skip buttons flanking
+  /// The button row: chapter and ±10 s skips flanking
   /// play/pause for recordings (the stock Material row's
-  /// arrangement) — the ±1 minute skips outside the
-  /// ±10 second ones (owner request 2026-11-29), the
-  /// chapter buttons outside them all — the speed button
-  /// in the open space at their right (recordings only —
-  /// see the speed policy); for live, the programme
-  /// button beside play/pause while the viewing offers
-  /// one; and the fullscreen button at the right end in
-  /// both. Skips follow the seekable signal, disabled and
-  /// dimmed while the stream is not seekable.
+  /// arrangement), play/pause alone for live, and the
+  /// fullscreen button at the right end in both. Skips
+  /// follow the seekable signal, disabled and dimmed
+  /// while the stream is not seekable.
   Widget _buildButtonRow(bool seekable) {
     return Row(
       children: [
@@ -510,14 +367,6 @@ class _TvVideoControlsState extends State<TvVideoControls> {
             color: Colors.white,
             onPressed: seekable ? () => widget.onChapterSeek(false) : null,
             icon: const Icon(Icons.fast_rewind),
-          ),
-        if (!widget.live)
-          IconButton(
-            tooltip: '1分戻し',
-            iconSize: 36,
-            color: Colors.white,
-            onPressed: seekable ? () => widget.onSkip(-minuteSeekStep) : null,
-            icon: const _MinuteSkipIcon(forward: false),
           ),
         if (!widget.live)
           IconButton(
@@ -535,14 +384,6 @@ class _TvVideoControlsState extends State<TvVideoControls> {
           onPressed: widget.onTogglePlayPause,
           icon: Icon(_playing ? Icons.pause : Icons.play_arrow),
         ),
-        if (widget.live && widget.onProgrammeAction != null)
-          IconButton(
-            tooltip: liveProgrammeActionLabel(widget.programmeState),
-            iconSize: 36,
-            color: Colors.white,
-            onPressed: widget.onProgrammeAction,
-            icon: Icon(liveProgrammeActionIcon(widget.programmeState)),
-          ),
         if (!widget.live)
           IconButton(
             tooltip: '10秒スキップ',
@@ -550,14 +391,6 @@ class _TvVideoControlsState extends State<TvVideoControls> {
             color: Colors.white,
             onPressed: seekable ? () => widget.onSkip(skipSeekStep) : null,
             icon: const Icon(Icons.forward_10),
-          ),
-        if (!widget.live)
-          IconButton(
-            tooltip: '1分スキップ',
-            iconSize: 36,
-            color: Colors.white,
-            onPressed: seekable ? () => widget.onSkip(minuteSeekStep) : null,
-            icon: const _MinuteSkipIcon(forward: true),
           ),
         if (!widget.live && widget.chapters.isNotEmpty)
           IconButton(
@@ -567,9 +400,6 @@ class _TvVideoControlsState extends State<TvVideoControls> {
             onPressed: seekable ? () => widget.onChapterSeek(true) : null,
             icon: const Icon(Icons.fast_forward),
           ),
-        if (canChangePlaybackSpeed(live: widget.live) &&
-            widget.onSelectPlaybackRate != null)
-          _buildSpeedButton(),
         const Spacer(),
         IconButton(
           tooltip: widget.isFullscreen() ? '全画面を終了' : '全画面',
@@ -578,76 +408,6 @@ class _TvVideoControlsState extends State<TvVideoControls> {
           onPressed: widget.onToggleFullscreen,
           icon: Icon(
             widget.isFullscreen() ? Icons.fullscreen_exit : Icons.fullscreen,
-          ),
-        ),
-      ],
-    );
-  }
-
-  /// The speed button (owner request 2026-11-29): the
-  /// speed icon, with the current rate's label beside it
-  /// whenever the rate is not normal speed — the app bar
-  /// speed menu's face, so the two read the same. A press
-  /// does not open a menu: it asks for the next offered
-  /// rate at once (see nextPlaybackSpeed for why cycling
-  /// is this bar's idiom). The rate itself is never
-  /// gated by the seekable signal — changing it needs no
-  /// seek, exactly as the app bar's menu stays live while
-  /// the stream is not seekable.
-  Widget _buildSpeedButton() {
-    final onSelect = widget.onSelectPlaybackRate;
-    if (onSelect == null) return const SizedBox.shrink();
-    final rate = widget.playbackRate;
-    return Tooltip(
-      message: '再生速度',
-      child: TextButton(
-        style: TextButton.styleFrom(foregroundColor: Colors.white),
-        onPressed: () => onSelect(nextPlaybackSpeed(rate)),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.speed, size: 30),
-            if (rate != 1.0) ...[
-              const SizedBox(width: 4),
-              Text(
-                playbackSpeedLabel(rate),
-                style: const TextStyle(fontSize: 15),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// The face of a ±1 minute skip button (owner request
-/// 2026-11-29): the ten-second buttons' glyphs
-/// (Icons.replay_10 / Icons.forward_10) are the circular
-/// arrow with the step baked into the glyph, but the icon
-/// set holds no 60 variant, so the same shape is composed
-/// here — the plain circular arrow with 60 centred over
-/// it. Size and colour come from the button's icon theme,
-/// so the face dims with the button while the stream is
-/// not seekable, exactly like the baked glyphs do.
-class _MinuteSkipIcon extends StatelessWidget {
-  const _MinuteSkipIcon({required this.forward});
-
-  final bool forward;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = IconTheme.of(context).color;
-    return Stack(
-      alignment: Alignment.center,
-      children: [
-        Icon(forward ? Icons.forward : Icons.replay),
-        Text(
-          '60',
-          style: TextStyle(
-            color: color,
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
           ),
         ),
       ],

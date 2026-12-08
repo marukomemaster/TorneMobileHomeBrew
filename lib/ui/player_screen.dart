@@ -48,21 +48,14 @@
 /// track (measured; see player_track_policy), so the caption
 /// toggle is mpv's subtitle track selection — and because mpv
 /// may auto-select a caption track matching the device
-/// language, the toggle's state is forced (sid=no before
+/// language, the default-off state is forced (sid=no before
 /// open, re-applied when the track list settles) until the
 /// user turns captions on. Dual-audio programmes carry a
 /// second audio track; when two or more audio tracks exist an
-/// audio switcher （主音声 / 副音声） is offered. The audio
-/// selection lives only in this screen's state and nothing
-/// is persisted — unlike the quality choice, which the
-/// detail screens keep in the saved playback quality. The
-/// caption toggle started out the same way, default-off on
-/// every open; since the subtitle display settings (owner
-/// request, 2026-12-02; see player_subtitle_policy.dart)
-/// its *initial* state is the viewer's stored default,
-/// snapshotted in [initState] like the other player
-/// settings — toggling during playback still changes
-/// nothing in the store.
+/// audio switcher （主音声 / 副音声） is offered. Both selections
+/// live only in this screen's state and nothing is persisted —
+/// unlike the quality choice, which the detail screens keep
+/// in the saved playback quality.
 ///
 /// Plan 54 corrections, driven by the owner's build-20 device
 /// log and desktop-mpv measurements on the same streams:
@@ -192,49 +185,28 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart' as services;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
-import '../app/bs_epg_providers.dart';
-import '../app/cs_epg_providers.dart';
 import '../app/mpv_compat.dart';
-import '../app/picture_in_picture.dart';
-import '../app/providers.dart';
-import '../app/remote_cast_providers.dart';
-import '../app/state.dart';
 import '../app/variant.dart';
+import '../app/providers.dart';
 import '../core/core.dart';
 import 'player_cache_policy.dart';
-import 'player_channel_strip.dart';
-import 'player_channel_strip_policy.dart';
 import 'player_chapter_policy.dart';
-import 'player_cm_autoskip_policy.dart';
-import 'player_dialogue_policy.dart';
 import 'player_error_policy.dart';
 import 'player_hwdec_policy.dart';
-import 'player_next_episode_policy.dart';
-import 'player_portrait_panel.dart';
-import 'player_portrait_policy.dart';
-import 'player_volume_policy.dart';
-import 'player_record_policy.dart';
-import 'player_record_switch_policy.dart';
 import 'player_resume_policy.dart';
 import 'player_safe_area_policy.dart';
 import 'player_seek_policy.dart';
 import 'player_speed_policy.dart';
-import 'player_subtitle_policy.dart';
 import 'player_teardown_policy.dart';
 import 'player_track_policy.dart';
 import 'player_tv_controls.dart';
-import 'player_tv_controls_policy.dart';
 import 'player_zap_policy.dart';
-import 'remote_cast_screen.dart';
-import 'torne_style_policy.dart';
-import 'widgets.dart';
 
 /// A channel the viewer can move to from inside the
 /// player (live viewing only): the name the header strip
@@ -244,18 +216,7 @@ import 'widgets.dart';
 /// is starting the new channel's session after stopping
 /// the old one (see PlaybackEngine.startLivePlayback).
 class PlayerZapTarget {
-  const PlayerZapTarget({
-    required this.name,
-    required this.start,
-    this.broadcastingType,
-    this.serviceId,
-    this.networkId,
-    this.transportStreamId,
-    this.record,
-    this.programmeState,
-    this.stopProgramme,
-    this.programme,
-  });
+  const PlayerZapTarget({required this.name, required this.start});
 
   /// Display name: the channel's name, as the player's
   /// title for that channel.
@@ -263,354 +224,6 @@ class PlayerZapTarget {
 
   /// Starts this channel's playback session.
   final Future<PlaybackSession> Function() start;
-
-  /// The channel's broadcast identity (user-fork
-  /// addition, 2026-12-02): the programme-guide
-  /// broadcasting type of the band the channel was
-  /// listed under, and the channel's service id in
-  /// it — what the standing channel panel matches the
-  /// unit's channel lists and logo maps on to show the
-  /// channel's number and logo beside its name (see
-  /// [PlayerChannelPanel]). Null where the channel
-  /// carried no broadcast identity: the panel then
-  /// shows the name alone, in the same fixed-width
-  /// column as its resolved neighbours.
-  final int? broadcastingType;
-  final int? serviceId;
-
-  /// The rest of the channel's broadcast triple (user-fork
-  /// addition, 2026-12-03): the network id and transport
-  /// stream id beside [serviceId] — what remote playback's
-  /// play-live command names the channel by, the identity
-  /// the channel detail's TVで再生 sends (see
-  /// remote_cast_screen.dart). Null on the same terms as
-  /// [serviceId]: the channel carried no broadcast
-  /// identity, and the portrait panel then offers no cast
-  /// button while this channel is being watched.
-  final int? networkId;
-  final int? transportStreamId;
-
-  /// Records the programme now on air on this channel
-  /// (user-fork addition, 2026-11-26): the live side's
-  /// reservation creation for the channel's current
-  /// programme, run by the player's record button and
-  /// the channel list menu's record item, and answering
-  /// what the attempt came to (see player_record_policy).
-  /// Null where the channel's programme cannot be
-  /// resolved to a reservation — a band the programme
-  /// guide does not carry, or a channel without broadcast
-  /// identity: the player then offers no record action
-  /// while this channel is being watched.
-  ///
-  /// [programmeState] and [stopProgramme] come with this
-  /// one as a set: all three are the channel's programme
-  /// actions, or the channel carries none of them.
-  final Future<LiveRecordResult> Function()? record;
-
-  /// The reservation state of the programme now on air
-  /// on this channel (user-fork addition, 2026-11-26):
-  /// answered by the live side from the reservation
-  /// list, and asked by the player when this channel
-  /// becomes the watched one and after each record /
-  /// stop, so the record controls can offer stopping a
-  /// recording in progress — or cancelling a reservation
-  /// — instead of recording (see player_record_policy).
-  final Future<LiveProgrammeReservationState> Function()? programmeState;
-
-  /// Stops the recording of, or cancels the reservation
-  /// for, the programme now on air on this channel
-  /// (user-fork addition, 2026-11-26): the live side
-  /// deletes the programme's reservation through the
-  /// reservation list's own delete path, after the
-  /// player's confirmation, and answers what the attempt
-  /// came to (see player_record_policy).
-  final Future<LiveRecordStopResult> Function()? stopProgramme;
-
-  /// The programme now on air on this channel, with
-  /// the one that follows it (user-fork addition,
-  /// 2026-12-03): resolved by the live side in the
-  /// programme guide, the record action's own way, and
-  /// read by the portrait live layout for its programme
-  /// block and detail section (see
-  /// player_portrait_policy). Null where the channel
-  /// cannot be resolved in the guide — it carries no
-  /// broadcast identity, or its band has no guide side:
-  /// the panel then shows the channel alone. Display
-  /// only; nothing about a reservation runs through it.
-  final Future<PlayerLiveProgramme?> Function()? programme;
-}
-
-/// A recording the viewer can move to from inside the
-/// player (recordings only; user-fork addition,
-/// 2026-11-26): the title's name, the start that opens
-/// its session — the same start the title's detail view
-/// runs for its own playback (see titles_screen.dart) —
-/// and the per-title playback terms a switch adopts when
-/// it lands: where the title opens, where its stopping
-/// position is reported, and where its chapter points
-/// come from. Switching recordings is starting the new
-/// title's session after stopping the old one, the same
-/// shape as a channel zap.
-class PlayerRecordTarget {
-  const PlayerRecordTarget({
-    required this.name,
-    required this.start,
-    this.initialStart,
-    this.onResumePosition,
-    this.loadChapters,
-    this.broadcastStart,
-  });
-
-  /// Display name: the recording's title, as the player's
-  /// title while it plays.
-  final String name;
-
-  /// The broadcast start the unit recorded for this
-  /// title (its scheduled start), or null when the
-  /// listing carries none. Read by the next-episode
-  /// auto-play (see player_next_episode_policy) as the
-  /// date-ordering evidence; nothing else consumes it.
-  final DateTime? broadcastStart;
-
-  /// Starts this recording's playback session.
-  final Future<PlaybackSession> Function() start;
-
-  /// Where this recording opens when a switch lands on
-  /// it (see [PlayerScreen.initialStart]); null starts
-  /// at the beginning.
-  final Duration? initialStart;
-
-  /// Where this recording's stopping position goes when
-  /// the viewer leaves it — by closing the screen or by
-  /// switching to another recording (see
-  /// [PlayerScreen.onResumePosition]).
-  final Future<void> Function(Duration position)? onResumePosition;
-
-  /// Where this recording's chapter points come from
-  /// (see [PlayerScreen.loadChapters]).
-  final Future<List<Duration>> Function()? loadChapters;
-}
-
-/// One zap target's resolved panel display: the
-/// channel number and logo bytes its row leads with,
-/// either of which may be missing (see
-/// [PlayerChannelPanel]).
-typedef PlayerChannelDisplay = ({int? channelNumber, List<int>? logoBytes});
-
-/// The standing channel list of the live player (see
-/// [PlayerScreen.zapTargets]): the band's channels in
-/// a list kept at hand while zapping around — the
-/// right-click / long-press menu is a glance, this is
-/// the list. It stays live on the start error, like
-/// the menu, so a channel whose start failed can be
-/// left from here too.
-///
-/// Each row leads with the channel's logo over its
-/// number, resolved from the unit's channel lists and
-/// logo maps the live list's way (see
-/// _LiveList._resolveChannelDisplay in
-/// live_screen.dart): a target is matched to its
-/// band's channel list on the service id it carries,
-/// and the number shown is that entry's own
-/// channelNumber, in the official three digits. The
-/// panel carries no torne-style gate — the logo and
-/// the number are channel identification, not
-/// decoration, so they show on every platform the
-/// panel does (owner request 2026-12-02, from the
-/// Windows two-pane viewing). A channel that resolves
-/// to no logo shows its number alone, and one that
-/// resolves to neither keeps just its name — in the
-/// same fixed-width column, so every row's name starts
-/// at the same edge and every row keeps its height.
-/// The current channel keeps the tile's selection and
-/// a check beside its number, the mark the classic
-/// icon leading carried. Without a unit to resolve
-/// against ([reg] null) the rows keep that classic
-/// icon leading instead.
-class PlayerChannelPanel extends ConsumerWidget {
-  const PlayerChannelPanel({
-    super.key,
-    required this.reg,
-    required this.targets,
-    required this.currentIndex,
-    required this.enabled,
-    required this.onSelect,
-  });
-
-  /// The unit the targets belong to; null keeps the
-  /// classic icon rows (see the class doc).
-  final RegisteredNasne? reg;
-
-  /// The channels, in the order the live list shows
-  /// them.
-  final List<PlayerZapTarget> targets;
-
-  /// The channel being watched: its row is selected
-  /// and carries the check.
-  final int currentIndex;
-
-  /// Whether a tap moves the viewing (false while a
-  /// zap is in flight, the state the screen holds).
-  final bool enabled;
-
-  /// Moves the viewing to the tapped channel.
-  final ValueChanged<int> onSelect;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final unit = reg;
-    final displays = unit == null
-        ? const <PlayerChannelDisplay>[]
-        : _resolveDisplays(ref, unit);
-    return ListView.builder(
-      itemCount: targets.length,
-      itemBuilder: (context, i) {
-        final current = i == currentIndex;
-        return ListTile(
-          selected: current,
-          leading: unit == null
-              ? Icon(current ? Icons.check : Icons.live_tv_outlined)
-              : _panelLeading(context, displays[i], current),
-          title: Text(
-            targets[i].name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          onTap: enabled ? () => onSelect(i) : null,
-        );
-      },
-    );
-  }
-
-  /// Resolves each target's number and logo from the
-  /// unit's channel lists and logo maps, the live
-  /// list's way: matched on the service id the target
-  /// carries, the number the channel list's own entry
-  /// carries. A band's lists and logos are only
-  /// watched when a target of the band is actually
-  /// listed. A target with no broadcast identity, or
-  /// one the loaded lists do not carry, resolves to
-  /// an empty display — its row keeps just its name,
-  /// in the same fixed-width column.
-  List<PlayerChannelDisplay> _resolveDisplays(
-    WidgetRef ref,
-    RegisteredNasne reg,
-  ) {
-    bool hasBand(int type) => targets.any((t) => t.broadcastingType == type);
-    final lists = <int, List<Channel>>{};
-    final logoMaps = <int, Map<int, List<int>>>{};
-    if (hasBand(terrestrialBroadcastingType)) {
-      lists[terrestrialBroadcastingType] =
-          ref.watch(channelsProvider(reg)).value ?? const <Channel>[];
-      logoMaps[terrestrialBroadcastingType] =
-          ref.watch(channelLogosProvider(reg)).value ??
-          const <int, List<int>>{};
-    }
-    if (hasBand(bsBroadcastingType)) {
-      lists[bsBroadcastingType] =
-          ref.watch(bsChannelsProvider(reg)).value ?? const <Channel>[];
-      logoMaps[bsBroadcastingType] =
-          ref.watch(bsChannelLogosProvider(reg)).value ??
-          const <int, List<int>>{};
-    }
-    if (hasBand(csBroadcastingType)) {
-      lists[csBroadcastingType] =
-          ref.watch(csChannelsProvider(reg)).value ?? const <Channel>[];
-      logoMaps[csBroadcastingType] =
-          ref.watch(csChannelLogosProvider(reg)).value ??
-          const <int, List<int>>{};
-    }
-    return [
-      for (final target in targets) _displayFor(target, lists, logoMaps),
-    ];
-  }
-
-  /// One target's display out of the loaded [lists]
-  /// and [logoMaps] (see [_resolveDisplays]).
-  PlayerChannelDisplay _displayFor(
-    PlayerZapTarget target,
-    Map<int, List<Channel>> lists,
-    Map<int, Map<int, List<int>>> logoMaps,
-  ) {
-    final type = target.broadcastingType;
-    final serviceId = target.serviceId;
-    if (type == null || serviceId == null) {
-      return (channelNumber: null, logoBytes: null);
-    }
-    Channel? match;
-    for (final c in lists[type] ?? const <Channel>[]) {
-      if (c.serviceId == serviceId) {
-        match = c;
-        break;
-      }
-    }
-    return (
-      channelNumber: match?.channelNumber,
-      logoBytes: logoMaps[type]?[serviceId],
-    );
-  }
-
-  /// The row's leading under a unit (owner request
-  /// 2026-12-02): the station logo over the channel
-  /// number, in a column of one fixed width — the
-  /// live list's torne leading's shape — so the rows'
-  /// names start at the same edge whether the channel
-  /// provides a logo, only a number, or neither. The
-  /// logo slot keeps its height when no logo paints,
-  /// and the number line keeps its height when no
-  /// number resolved (an empty label in the same
-  /// style), for the same reason. The current
-  /// channel's check sits at the number line's left,
-  /// the mark the classic icon leading carried.
-  Widget _panelLeading(
-    BuildContext context,
-    PlayerChannelDisplay display,
-    bool current,
-  ) {
-    final theme = Theme.of(context);
-    final numberStyle = theme.textTheme.titleMedium?.copyWith(
-      fontWeight: FontWeight.w700,
-    );
-    return SizedBox(
-      width: 56,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          SizedBox(
-            height: 24,
-            child: display.logoBytes == null
-                ? null
-                : Image.memory(
-                    Uint8List.fromList(display.logoBytes!),
-                    fit: BoxFit.contain,
-                    filterQuality: FilterQuality.high,
-                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                  ),
-          ),
-          SizedBox(
-            height: 24,
-            child: Stack(
-              children: [
-                Center(
-                  child: Text(
-                    display.channelNumber == null
-                        ? ''
-                        : torneChannelNumberText(display.channelNumber!),
-                    style: numberStyle,
-                  ),
-                ),
-                if (current)
-                  const Align(
-                    alignment: Alignment.centerLeft,
-                    child: Icon(Icons.check, size: 14),
-                  ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 class PlayerScreen extends ConsumerStatefulWidget {
@@ -624,10 +237,6 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.loadChapters,
     this.zapTargets,
     this.zapIndex = 0,
-    this.zapReg,
-    this.liveProgramme,
-    this.recordTargets,
-    this.recordIndex = 0,
   });
 
   /// Display heading: a recording's title, or a live channel's
@@ -699,41 +308,6 @@ class PlayerScreen extends ConsumerStatefulWidget {
   /// [session] is playing.
   final int zapIndex;
 
-  /// The unit [zapTargets] belong to (user-fork
-  /// addition, 2026-12-02): the standing channel panel
-  /// resolves each target's logo and number against
-  /// this unit's channel lists and logo maps, the live
-  /// list's way (see [PlayerChannelPanel]). Null — a
-  /// player built without the unit at hand — keeps the
-  /// panel's classic icon rows.
-  final RegisteredNasne? zapReg;
-
-  /// Where the portrait live layout's programme comes
-  /// from when the viewing carries no zap targets
-  /// (user-fork addition, 2026-12-03): the opened
-  /// channel's on-air programme, resolved by the live
-  /// side like a zap target's own (see
-  /// [PlayerZapTarget.programme]). With zap targets the
-  /// targets' callbacks serve instead, so the programme
-  /// follows a channel switch.
-  final Future<PlayerLiveProgramme?> Function()? liveProgramme;
-
-  /// The recordings the viewer can move between without
-  /// leaving the player (recordings only; user-fork
-  /// addition, 2026-11-26): the playable titles of the
-  /// recorded list, in the order the list shows them,
-  /// with the title this screen opened at [recordIndex].
-  /// The standing list panel (the same layout as the
-  /// live channel panel) offers them, and picking one
-  /// switches playback in place. Null — live viewing,
-  /// and a recorded list with a single playable title —
-  /// offers no movement.
-  final List<PlayerRecordTarget>? recordTargets;
-
-  /// Where [recordTargets] starts: the index of the
-  /// title [session] is playing.
-  final int recordIndex;
-
   @override
   ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
 }
@@ -764,32 +338,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// answer pointer events only, so a remote can neither
   /// raise them nor focus their buttons.
   late final bool _tvVariant;
-
-  /// Whether the platform offers picture-in-picture to
-  /// this screen (user-fork addition, 2026-12-03): asked
-  /// of the PiP bridge once at open on the standard
-  /// Android edition and handed to the portrait panel,
-  /// whose PinP button stands only while this is true.
-  /// The TV variant and every other platform never ask
-  /// and keep it false (see app/picture_in_picture.dart).
-  bool _pipSupported = false;
-
-  /// Whether this screen has already asked for the TV
-  /// variant's automatic fullscreen entry (owner request
-  /// 2026-11-28; see _tvControls): asked once, so a viewer
-  /// who leaves fullscreen by hand stays out.
-  bool _autoFullscreenRequested = false;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   Timer? _watchdog;
-
-  /// A touch long press on the viewing area, tracked
-  /// from the observing pointer listener (see
-  /// _onPlayerPointerDown): while the timer runs, the
-  /// press is still down and still; when it fires, the
-  /// channel list opens at the press position.
-  Timer? _zapLongPressTimer;
-  int? _zapLongPressPointer;
-  Offset? _zapLongPressStart;
   bool _playing = false;
   String? _error;
 
@@ -837,10 +387,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       if (isRealTrackId(track.id)) track,
   ];
 
-  /// The caption toggle (plan 53). Its initial state is
-  /// the stored subtitle default ([_subtitleSettings],
-  /// snapshotted in [initState]); toggling here changes
-  /// this state only and is never written back.
+  /// The caption toggle (plan 53). Default off, per the
+  /// owner's spec; kept in this state only, never persisted.
   bool _subtitlesOn = false;
 
   /// The playback rate (plan 86, plan 85 item 7): 1.0 is
@@ -870,65 +418,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// of the transport rows and the ticks off the seek
   /// bar.
   List<Duration> _chapters = const [];
-
-  /// Whether CM auto skip is on for this playback
-  /// (user-fork addition): a snapshot of
-  /// cmAutoSkipProvider taken in [initState], the same
-  /// snapshot rule as the other player settings, so a
-  /// change in Settings applies from the next playback.
-  bool _cmAutoSkipEnabled = false;
-
-  /// The viewer's subtitle display settings (owner
-  /// request, 2026-12-02): a snapshot of
-  /// subtitleSettingsProvider taken in [initState], the
-  /// same snapshot rule as the other player settings.
-  /// Its default-on seeds [_subtitlesOn]; its style is
-  /// pinned before open in [_open] (see
-  /// player_subtitle_policy.dart).
-  SubtitleSettings _subtitleSettings = const SubtitleSettings();
-
-  /// The start of the CM run the viewer seeked into by
-  /// hand during this playback: auto skip leaves that
-  /// run alone (see player_cm_autoskip_policy). Set
-  /// from the position stream when a jump that is not
-  /// an auto skip seek lands inside a run.
-  Duration? _cmSuppressedRunStart;
-
-  /// The target of an auto skip seek still in flight:
-  /// position reports behind it must not retrigger the
-  /// same skip, and its landing must not read as a
-  /// manual seek. Cleared when the position reaches it
-  /// or the seek fails.
-  Duration? _cmAutoSkipPendingTarget;
-
-  /// Whether next-episode auto-play is on for this
-  /// screen (user-fork addition): a snapshot of
-  /// nextEpisodeAutoPlayProvider taken in [initState],
-  /// the same snapshot rule as the CM auto skip, so a
-  /// change in Settings applies from the next playback.
-  bool _nextEpisodeAutoPlayEnabled = false;
-
-  /// Whether the next-episode card is currently shown
-  /// over the picture: driven by the position reports
-  /// through player_next_episode_policy, and flipped
-  /// only on a change so the position stream does not
-  /// rebuild the screen on every report.
-  bool _nextEpisodeCardShown = false;
-
-  /// Whether the viewer dismissed the next-episode
-  /// card for the title now playing: dismissing the
-  /// card dismisses this title's auto-play with it
-  /// (the card is the auto-play's notice). Per title —
-  /// a switch to another recording resets it, like the
-  /// CM auto skip's per-title state.
-  bool _nextEpisodeDismissed = false;
-
-  /// Whether the completion of the title now playing
-  /// has already been answered with an auto-play
-  /// switch: the completion signal can repeat, and a
-  /// title is switched away from at most once by it.
-  /// Per title, reset on a switch like the rest.
-  bool _nextEpisodeAutoPlayFired = false;
 
   /// How long playback may take to reach the playing state before
   /// the screen gives up with a timeout error (plan 29). Kept
@@ -977,39 +466,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// one as it swaps.
   late PlaybackSession _session;
 
-  /// The per-title playback terms in force: the widget's
-  /// [PlayerScreen.initialStart], [PlayerScreen.onResumePosition]
-  /// and [PlayerScreen.loadChapters] at the first open,
-  /// and the record target's own after a switch to another
-  /// recording (see _switchToRecord). [_open] and the
-  /// resume report read these, never the widget's, so a
-  /// switch cannot open the new title on the old one's
-  /// terms or report the old title's stopping position
-  /// against the new one's name.
-  Duration? _initialStart;
-  Future<void> Function(Duration position)? _resumeSink;
-  Future<List<Duration>> Function()? _chapterLoader;
-
   /// Where the viewer stands in [PlayerScreen.zapTargets].
   int _zapIndex = 0;
 
-  /// Where the viewer stands in
-  /// [PlayerScreen.recordTargets].
-  int _recordIndex = 0;
-
-  /// Whether the standing list panel (the channel list
-  /// at live viewing, the recorded list at a recording)
-  /// is shown beside (or below) the viewing area
-  /// (user-fork addition, 2026-11-26; see _bodyWithPanel).
-  /// Off at open: the plain full-bleed picture stays
-  /// the default, and the viewer summons the list.
-  bool _listPanelVisible = false;
-
-  /// A switch is in flight (a channel zap, or a move to
-  /// another recording): the old session is stopping or
-  /// the new one is starting. Movement input is ignored
-  /// meanwhile, so a held key or a double tap cannot
-  /// queue competing starts against one tuner.
+  /// A channel switch is in flight: the old session is
+  /// stopping or the new one is starting. Movement input
+  /// is ignored meanwhile, so a held key or a double tap
+  /// cannot queue competing starts against one tuner.
   bool _zapping = false;
 
   /// An open is in flight (the first open, or a switch's):
@@ -1017,210 +480,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// to land, so two opens never race on the one player.
   bool _opening = false;
 
-  /// A record or stop request is in flight (the live
-  /// side is creating or deleting the reservation for
-  /// the programme being watched): the record controls
-  /// hold off meanwhile, so a second press cannot race a
-  /// duplicate create or delete against the unit.
-  bool _recordBusy = false;
-
-  /// The reservation state of the programme being
-  /// watched, as the current channel's state query last
-  /// reported it (see [PlayerZapTarget.programmeState]):
-  /// decides whether the record controls offer recording
-  /// the programme, stopping its recording, or cancelling
-  /// its reservation. Asked when the screen opens, when
-  /// a channel switch lands, and after each record /
-  /// stop (see _refreshProgrammeState).
-  LiveProgrammeReservationState _programmeState =
-      LiveProgrammeReservationState.none;
-
-  /// The ticket of the newest programme-state query: a
-  /// query that lands after a newer one started — the
-  /// viewer zapped on, or an action refreshed the state —
-  /// must not overwrite the state of the programme now
-  /// being watched.
-  int _programmeStateTicket = 0;
-
-  /// The programme now on air on the channel being
-  /// watched, as the current channel's programme query
-  /// last reported it (user-fork addition, 2026-12-03):
-  /// the portrait live layout's programme block and
-  /// detail section render from it. Asked when the
-  /// screen opens, when a channel switch lands, and
-  /// again when the standing programme's end passes
-  /// (see _refreshLiveProgramme).
-  PlayerLiveProgramme? _liveProgramme;
-
-  /// The ticket of the newest programme query: the
-  /// guard [_programmeStateTicket] keeps, for the same
-  /// reason — a late answer must not overwrite the
-  /// programme of the channel now being watched.
-  int _liveProgrammeTicket = 0;
-
-  /// Fires when the watched programme's end passes, so
-  /// its successor takes the portrait panel over without
-  /// the viewer touching anything. Cancelled on a
-  /// channel switch and on leaving.
-  Timer? _liveProgrammeTimer;
-
-  /// The video's state key (user-fork addition,
-  /// 2026-12-03): the portrait panel's fullscreen button
-  /// enters the video's own fullscreen through it, the
-  /// same fullscreen the controls' button enters from
-  /// inside.
-  final _videoStateKey = GlobalKey<VideoState>();
-
   /// Whether channel movement is offered (see
   /// player_zap_policy).
   bool get _canZap =>
       canZap(live: widget.live, targetCount: widget.zapTargets?.length ?? 0);
-
-  /// Whether movement between recordings is offered
-  /// (see player_record_switch_policy).
-  bool get _canSwitchRecords => canSwitchRecords(
-    live: widget.live,
-    targetCount: widget.recordTargets?.length ?? 0,
-  );
-
-  /// The record targets as the next-episode decision
-  /// sees them (see player_next_episode_policy): each
-  /// target's title and broadcast start, in the list's
-  /// order. Empty when this viewing carries no record
-  /// targets (live viewing, a lone title).
-  List<EpisodeCandidate> get _episodeCandidates {
-    final targets = widget.recordTargets;
-    if (targets == null) return const [];
-    return [
-      for (final target in targets)
-        (title: target.name, broadcastStart: target.broadcastStart),
-    ];
-  }
-
-  /// The index of the next episode after the recording
-  /// now playing, or null when there is none — the
-  /// policy's answer over [_episodeCandidates] at the
-  /// standing record index. Read fresh at each use:
-  /// the answer follows a switch on its own, because
-  /// the index it reads has moved.
-  int? get _nextEpisodeIndex {
-    if (!_canSwitchRecords) return null;
-    return nextEpisodeIndex(
-      candidates: _episodeCandidates,
-      currentIndex: _recordIndex,
-    );
-  }
-
-  /// The record action of the channel being watched, or
-  /// null when this viewing carries none: recordings,
-  /// and live channels whose zap target has none (see
-  /// [PlayerZapTarget.record]). Read from the zap index
-  /// as it stands, so the action follows a channel
-  /// switch to the new channel's programme.
-  Future<LiveRecordResult> Function()? get _currentRecordAction {
-    final targets = widget.zapTargets;
-    if (targets == null || _zapIndex < 0 || _zapIndex >= targets.length) {
-      return null;
-    }
-    return targets[_zapIndex].record;
-  }
-
-  /// The programme-state query of the channel being
-  /// watched (see [PlayerZapTarget.programmeState]),
-  /// read from the zap index as it stands, like the
-  /// record action beside it.
-  Future<LiveProgrammeReservationState> Function()? get _currentStateQuery {
-    final targets = widget.zapTargets;
-    if (targets == null || _zapIndex < 0 || _zapIndex >= targets.length) {
-      return null;
-    }
-    return targets[_zapIndex].programmeState;
-  }
-
-  /// The programme query of the channel being watched
-  /// (see [PlayerZapTarget.programme]), read from the
-  /// zap index as it stands, like the record action
-  /// beside it. Without zap targets, the screen's own
-  /// query for the opened channel serves (see
-  /// [PlayerScreen.liveProgramme]).
-  Future<PlayerLiveProgramme?> Function()? get _currentProgrammeQuery {
-    final targets = widget.zapTargets;
-    if (targets == null) return widget.liveProgramme;
-    if (_zapIndex < 0 || _zapIndex >= targets.length) return null;
-    return targets[_zapIndex].programme;
-  }
-
-  /// The stop action of the channel being watched (see
-  /// [PlayerZapTarget.stopProgramme]), read from the zap
-  /// index as it stands, like the record action.
-  Future<LiveRecordStopResult> Function()? get _currentStopAction {
-    final targets = widget.zapTargets;
-    if (targets == null || _zapIndex < 0 || _zapIndex >= targets.length) {
-      return null;
-    }
-    return targets[_zapIndex].stopProgramme;
-  }
-
-  /// Whether this viewing offers the record action at
-  /// all (its presence in the controls and the channel
-  /// list menu): live viewing on a channel that carries
-  /// one. Presence does not follow the in-flight flags,
-  /// so the controls' layout stays put across a switch;
-  /// [_canRecord] decides whether a press runs.
-  bool get _recordOffered => widget.live && _currentRecordAction != null;
-
-  /// Whether a record press runs now (see
-  /// player_record_policy): the offered action, with no
-  /// record, channel switch or open in flight.
-  bool get _canRecord => canRecordCurrentProgramme(
-    live: widget.live,
-    hasRecordAction: _currentRecordAction != null,
-    busy: _recordBusy || _zapping || _opening,
-  );
-
-  /// Whether a stop press runs now (see
-  /// player_record_policy): the offered action, a state
-  /// with something to stop, and nothing in flight.
-  bool get _canStop => canStopCurrentProgramme(
-    live: widget.live,
-    hasStopAction: _currentStopAction != null,
-    state: _programmeState,
-    busy: _recordBusy || _zapping || _opening,
-  );
-
-  /// Whether the record controls' press runs now: the
-  /// record gate while the programme has no reservation,
-  /// the stop gate while it has one.
-  bool get _canActOnProgramme =>
-      _programmeState == LiveProgrammeReservationState.none
-      ? _canRecord
-      : _canStop;
-
-  /// The heading while no zap header is shown: the
-  /// record target the viewer stands on, so the title
-  /// follows a switch; the widget's own title otherwise
-  /// (and for live viewing, which the zap header covers
-  /// whenever targets exist).
-  String get _displayTitle {
-    final targets = widget.recordTargets;
-    if (targets != null && targets.isNotEmpty) {
-      return targets[_recordIndex].name;
-    }
-    return widget.title;
-  }
 
   @override
   void initState() {
     super.initState();
     _diag = ref.read(diagLogProvider);
     _tvVariant = ref.read(appVariantProvider).isTv;
-    if (Platform.isAndroid && !_tvVariant) {
-      unawaited(_resolvePipSupport());
-    }
     _session = widget.session;
-    _initialStart = widget.initialStart;
-    _resumeSink = widget.onResumePosition;
-    _chapterLoader = widget.loadChapters;
     _zapIndex = widget.zapIndex;
     final zapTargets = widget.zapTargets;
     if (zapTargets != null &&
@@ -1229,15 +499,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       // not reach the header's lookups; fall back to the
       // first target rather than failing the screen.
       _zapIndex = 0;
-    }
-    _recordIndex = widget.recordIndex;
-    final recordTargets = widget.recordTargets;
-    if (recordTargets != null &&
-        (_recordIndex < 0 || _recordIndex >= recordTargets.length)) {
-      // The same guard as the zap index: a caller-supplied
-      // index outside the targets falls back to the first
-      // target rather than failing the screen.
-      _recordIndex = 0;
     }
     if (_canZap) {
       services.HardwareKeyboard.instance.addHandler(_onZapKeyEvent);
@@ -1266,10 +527,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       unawaited(_kickLegacyMpvAfterInit());
     }
     _hwdecMode = ref.read(videoHwdecModeProvider);
-    _cmAutoSkipEnabled = ref.read(cmAutoSkipProvider);
-    _nextEpisodeAutoPlayEnabled = ref.read(nextEpisodeAutoPlayProvider);
-    _subtitleSettings = ref.read(subtitleSettingsProvider);
-    _subtitlesOn = _subtitleSettings.defaultOn;
     _videoController = videoControllerHardwareAcceleration(_hwdecMode)
         ? VideoController(_player)
         : VideoController(
@@ -1329,15 +586,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _player.stream.completed.listen((completed) {
         _diag(DiagCategory.playback, 'player: completed=$completed');
         _completed = completed;
-        if (completed) _maybeAutoPlayNextEpisode();
       }),
     );
     _subscriptions.add(
       _player.stream.position.listen((position) {
-        final previous = _lastPosition;
         _lastPosition = position;
-        _maybeCmAutoSkip(position, previous);
-        _maybeUpdateNextEpisodeCard(position);
       }),
     );
     _subscriptions.add(
@@ -1433,16 +686,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _observeSeekable();
     _open();
     _loadChapters();
-    // The watched programme's reservation state decides
-    // what the record controls offer (user-fork addition,
-    // 2026-11-26): ask for it as the screen opens. A
-    // viewing without a state query — recordings — simply
-    // keeps the empty state.
-    unawaited(_refreshProgrammeState());
-    // The portrait panel's programme (user-fork
-    // addition, 2026-12-03): asked for as the screen
-    // opens, like the reservation state beside it.
-    unawaited(_refreshLiveProgramme());
   }
 
   void _onStartTimeout() {
@@ -1585,335 +828,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     );
   }
 
-  /// A right click (a secondary mouse button press) on
-  /// the viewing area opens the channel list (user-fork
-  /// addition): the whole band as a menu, where the
-  /// header strip only reaches the neighbouring channels
-  /// and the up / down keys step one at a time. The
-  /// listener only observes — it never takes the event —
-  /// so the controls keep every pointer event they
-  /// already handle, and a press that is not a right
-  /// click, or a screen that cannot zap, passes by
-  /// unnoticed.
-  ///
-  /// A touch long press opens the same list (user-fork
-  /// addition, 2026-11-26): a phone has no right click,
-  /// so the viewer holds the viewing area instead. The
-  /// hold is timed from this same observing listener —
-  /// never a gesture recogniser — so the controls' own
-  /// taps and drags are not competed for; a press that
-  /// lifts early or wanders past the touch slop is a
-  /// tap or a drag, not a hold, and opens nothing.
-  void _onPlayerPointerDown(PointerDownEvent event) {
-    if ((event.buttons & kSecondaryMouseButton) != 0) {
-      unawaited(_showZapChannelList(event.position));
-      return;
-    }
-    if (event.kind == PointerDeviceKind.touch &&
-        (event.buttons & kPrimaryButton) != 0) {
-      _zapLongPressPointer = event.pointer;
-      _zapLongPressStart = event.position;
-      _zapLongPressTimer?.cancel();
-      _zapLongPressTimer = Timer(kLongPressTimeout, _onZapLongPressFired);
-    }
-  }
-
-  /// The held touch reached the long-press timeout
-  /// still down: open the channel list where the press
-  /// began, under the same conditions as a right click
-  /// ([_showZapChannelList] itself gates on them).
-  void _onZapLongPressFired() {
-    _zapLongPressTimer = null;
-    final start = _zapLongPressStart;
-    _zapLongPressPointer = null;
-    _zapLongPressStart = null;
-    if (start != null && mounted) {
-      unawaited(_showZapChannelList(start));
-    }
-  }
-
-  /// Ends a tracked long press without opening the
-  /// list: the finger lifted or the press was
-  /// cancelled before the timeout.
-  void _onPlayerPointerEnd(PointerEvent event) {
-    if (event.pointer != _zapLongPressPointer) return;
-    _zapLongPressTimer?.cancel();
-    _zapLongPressTimer = null;
-    _zapLongPressPointer = null;
-    _zapLongPressStart = null;
-  }
-
-  /// A tracked press that wanders past the touch slop
-  /// is a drag (the controls' seek and the like), not
-  /// a hold: it stops being a long press.
-  void _onPlayerPointerMove(PointerMoveEvent event) {
-    if (event.pointer != _zapLongPressPointer) return;
-    final start = _zapLongPressStart;
-    if (start != null && (event.position - start).distance > kTouchSlop) {
-      _onPlayerPointerEnd(event);
-    }
-  }
-
-  /// Records the programme now on air on the channel
-  /// being watched (user-fork addition, 2026-11-26):
-  /// runs the current channel's record action — the live
-  /// side's reservation creation — and reports what it
-  /// came to as a snackbar, the way the reservation
-  /// screens report a create. The action is read from
-  /// the zap index as it stands, so after a channel
-  /// switch it records the new channel's programme. A
-  /// press while a record, a switch or an open is in
-  /// flight does nothing (see player_record_policy).
-  Future<void> _recordCurrentProgramme() async {
-    final record = _currentRecordAction;
-    if (!_canRecord || record == null) return;
-    _diag(
-      DiagCategory.playback,
-      'player: recording the programme on '
-      '${widget.zapTargets![_zapIndex].name}',
-    );
-    setState(() => _recordBusy = true);
-    LiveRecordResult result;
-    try {
-      result = await record();
-    } catch (e) {
-      _diag(DiagCategory.playback, 'player: record action failed: $e');
-      result = LiveRecordResult.failed;
-    }
-    if (!mounted) return;
-    setState(() => _recordBusy = false);
-    _diag(
-      DiagCategory.playback,
-      'player: record on ${widget.zapTargets![_zapIndex].name} '
-      'came to ${result.name}',
-    );
-    showSnack(context, liveRecordResultMessage(result));
-    // The reservation the press just made (or found)
-    // changes what the controls offer: ask again.
-    unawaited(_refreshProgrammeState());
-  }
-
-  /// The record controls' one press (user-fork addition,
-  /// 2026-11-26): records the programme while it has no
-  /// reservation, and stops it — recording or reservation
-  /// — while it has one, following the state the last
-  /// query reported (see _programmeState).
-  Future<void> _programmeAction() async {
-    switch (_programmeState) {
-      case LiveProgrammeReservationState.none:
-        await _recordCurrentProgramme();
-      case LiveProgrammeReservationState.reserved:
-      case LiveProgrammeReservationState.recording:
-        await _confirmAndStopProgramme();
-    }
-  }
-
-  /// Stops the programme being watched (user-fork
-  /// addition, 2026-11-26): a recording in progress, or
-  /// a reservation not yet started. The confirmation is
-  /// the reservation list's delete flow — the shared
-  /// confirmDialog, an action for a title and a
-  /// 〜しますか？ question — with the wording split by
-  /// what is being stopped, and the stop itself is the
-  /// current channel's stop action (the live side's
-  /// delete of the programme's reservation). The result
-  /// is reported as a snackbar, like the create beside
-  /// it, and the state is asked again afterwards.
-  Future<void> _confirmAndStopProgramme() async {
-    final stop = _currentStopAction;
-    if (!_canStop || stop == null) return;
-    final recording =
-        _programmeState == LiveProgrammeReservationState.recording;
-    final ok = await confirmDialog(
-      context,
-      title: recording ? '録画を停止' : '予約を取り消し',
-      message: recording ? 'この番組の録画を停止しますか？' : 'この番組の予約を取り消しますか？',
-      confirmLabel: recording ? '録画停止' : '取り消し',
-    );
-    if (!ok || !mounted) return;
-    // The viewer may have zapped while the dialog stood:
-    // the stop belongs to the channel it was asked on.
-    if (_currentStopAction != stop) return;
-    _diag(
-      DiagCategory.playback,
-      'player: stopping the programme on '
-      '${widget.zapTargets![_zapIndex].name}',
-    );
-    setState(() => _recordBusy = true);
-    LiveRecordStopResult result;
-    try {
-      result = await stop();
-    } catch (e) {
-      _diag(DiagCategory.playback, 'player: stop action failed: $e');
-      result = LiveRecordStopResult.failed;
-    }
-    if (!mounted) return;
-    setState(() => _recordBusy = false);
-    _diag(
-      DiagCategory.playback,
-      'player: stop on ${widget.zapTargets![_zapIndex].name} '
-      'came to ${result.name}',
-    );
-    showSnack(context, liveRecordStopResultMessage(result));
-    unawaited(_refreshProgrammeState());
-  }
-
-  /// Asks the channel being watched for its programme's
-  /// reservation state and holds the answer in
-  /// [_programmeState] (user-fork addition, 2026-11-26).
-  /// Runs when the screen opens, when a channel switch
-  /// lands, and after each record / stop. A channel
-  /// carrying no query clears the state. An answer that
-  /// lands after a newer query started, or after the
-  /// viewer zapped to another channel, is dropped — the
-  /// same late-answer guard the recording switch keeps
-  /// for its chapters.
-  Future<void> _refreshProgrammeState() async {
-    final query = _currentStateQuery;
-    if (query == null) {
-      if (_programmeState != LiveProgrammeReservationState.none && mounted) {
-        setState(() => _programmeState = LiveProgrammeReservationState.none);
-      }
-      return;
-    }
-    final ticket = ++_programmeStateTicket;
-    final index = _zapIndex;
-    LiveProgrammeReservationState result;
-    try {
-      result = await query();
-    } catch (e) {
-      _diag(DiagCategory.playback, 'player: programme state query failed: $e');
-      result = LiveProgrammeReservationState.none;
-    }
-    if (!mounted || ticket != _programmeStateTicket || index != _zapIndex) {
-      return;
-    }
-    setState(() => _programmeState = result);
-  }
-
-  /// Asks the channel being watched for the programme
-  /// now on air and holds the answer in [_liveProgramme]
-  /// (user-fork addition, 2026-12-03). Runs when the
-  /// screen opens, when a channel switch lands, and when
-  /// the standing programme's end passes. A channel
-  /// carrying no query clears the programme. A late
-  /// answer — a newer query started, or the viewer
-  /// zapped on — is dropped, the guard
-  /// [_refreshProgrammeState] keeps for its own query.
-  Future<void> _refreshLiveProgramme() async {
-    final query = _currentProgrammeQuery;
-    if (query == null) {
-      _liveProgrammeTimer?.cancel();
-      if (_liveProgramme != null && mounted) {
-        setState(() => _liveProgramme = null);
-      }
-      return;
-    }
-    final ticket = ++_liveProgrammeTicket;
-    final index = _zapIndex;
-    PlayerLiveProgramme? result;
-    try {
-      result = await query();
-    } catch (e) {
-      _diag(DiagCategory.playback, 'player: programme query failed: $e');
-      result = null;
-    }
-    if (!mounted || ticket != _liveProgrammeTicket || index != _zapIndex) {
-      return;
-    }
-    setState(() => _liveProgramme = result);
-    _scheduleLiveProgrammeRefresh(result);
-  }
-
-  /// Schedules the next programme query for the moment
-  /// the standing programme ends, plus a small grace
-  /// for the guide to turn over: the portrait panel then
-  /// takes the successor over on its own. No programme —
-  /// nothing to follow; the next open or channel switch
-  /// asks again.
-  void _scheduleLiveProgrammeRefresh(PlayerLiveProgramme? programme) {
-    _liveProgrammeTimer?.cancel();
-    if (programme == null) return;
-    final delay =
-        programme.end.difference(DateTime.now()) +
-        const Duration(seconds: 5);
-    _liveProgrammeTimer = Timer(
-      delay.isNegative ? const Duration(seconds: 5) : delay,
-      () => unawaited(_refreshLiveProgramme()),
-    );
-  }
-
-  /// Shows the band's channels as a menu at [position]
-  /// and zaps to the picked one. The channel being
-  /// watched carries the check, the same mark the speed
-  /// and audio menus use; picking it is a no-op through
-  /// [_zapTo], like stepping back onto the same channel.
-  /// Opening the menu puts a route over this screen,
-  /// which also holds the zap keys back until it closes
-  /// (see _onZapKeyEvent). Like the keys, the list stays
-  /// available on the start error, so a channel whose
-  /// start failed can be left this way too.
-  ///
-  /// Ahead of the channels sits the programme item,
-  /// while the viewing offers the programme actions: it
-  /// works on the programme now on air on the channel
-  /// being watched — recording it while it has no
-  /// reservation, stopping it while it has one (see
-  /// _programmeAction) — under the label the state calls
-  /// for. It rides the menu's own availability, so it is
-  /// there on the start error as well — the reservation
-  /// is about the broadcast programme, which is on air
-  /// whether or not this screen's stream started.
-  Future<void> _showZapChannelList(Offset position) async {
-    if (!_canZap || _zapping || _opening) return;
-    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return;
-    final targets = widget.zapTargets!;
-    final overlay = Overlay.of(context).context.findRenderObject()!;
-    // The menu value of the programme item: the channels
-    // answer with their index (zero and up), so a
-    // negative value can never be one of them.
-    const programmeActionValue = -1;
-    final selected = await showMenu<int>(
-      context: context,
-      position: RelativeRect.fromRect(
-        Rect.fromLTWH(position.dx, position.dy, 0, 0),
-        Offset.zero & (overlay as RenderBox).size,
-      ),
-      items: [
-        if (_recordOffered) ...[
-          PopupMenuItem<int>(
-            value: programmeActionValue,
-            enabled: !_recordBusy,
-            child: Row(
-              children: [
-                Icon(liveProgrammeActionIcon(_programmeState), size: 18),
-                const SizedBox(width: 8),
-                Text(liveProgrammeActionLabel(_programmeState)),
-              ],
-            ),
-          ),
-          const PopupMenuDivider(),
-        ],
-        for (var i = 0; i < targets.length; i++)
-          CheckedPopupMenuItem<int>(
-            value: i,
-            checked: i == _zapIndex,
-            child: Text(
-              targets[i].name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-      ],
-    );
-    if (selected == null || !mounted) return;
-    if (selected == programmeActionValue) {
-      unawaited(_programmeAction());
-    } else {
-      _zapTo(selected);
-    }
-  }
-
   /// Switches playback to the zap target at [index], in
   /// place: the current session stops, the target's
   /// session starts and opens on this screen's player, and
@@ -1971,7 +885,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _watchdog?.cancel();
     _watchdog = Timer(startTimeout, _onStartTimeout);
     _stallTimer?.cancel();
-    _liveProgrammeTimer?.cancel();
     _playing = false;
     _playingNow = false;
     _completed = false;
@@ -1981,7 +894,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _interrupted = false;
       _interruptDetail = null;
       _error = null;
-      _liveProgramme = null;
       _tracks = const Tracks();
       _selectedTrack = const Track();
     });
@@ -1991,128 +903,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _zapping = false;
       // Player events were held back while the switch was
       // in flight; if the new channel already reached
-      // playing in that window, take up the started state
-      // the playing listener would have set.
-      if (_playingNow) {
-        _playing = true;
-        _watchdog?.cancel();
-      }
-    });
-    // The new channel's programme carries its own
-    // reservation state: ask for it, so the record
-    // controls follow the switch.
-    unawaited(_refreshProgrammeState());
-    // And its own programme for the portrait panel.
-    unawaited(_refreshLiveProgramme());
-  }
-
-  /// Switches playback to the recording at [index], in
-  /// place (user-fork addition, 2026-11-26): the current
-  /// session stops, the picked title's session starts and
-  /// opens on this screen's player, and the heading and
-  /// the standing list follow — [_zapTo]'s shape, for the
-  /// recorded list.
-  ///
-  /// Leaving a title reports where its viewing stopped,
-  /// exactly as leaving the screen does (plan 102): the
-  /// position is decided from the fields as they stand
-  /// and sent with the leaving title's own sink before
-  /// anything is swapped. The report goes even when the
-  /// switch then fails — the viewing did end at that
-  /// position either way — and a failed start lands on
-  /// the start error with the list still at hand, so the
-  /// viewer can pick the title again (its recorded resume
-  /// point now includes the viewing just ended) or move
-  /// elsewhere. A switch that finishes after the screen
-  /// went away stops the session it started, like the
-  /// launcher does with a late start.
-  ///
-  /// The switch stays in flight until the new title's
-  /// open completes, under the same [_zapping] flag as a
-  /// channel zap: player events arriving meanwhile may
-  /// belong to the title being left, so the listeners
-  /// hold them back from the start / interruption state
-  /// machine, and this method reconciles the playing
-  /// state from the latest event when it lands.
-  Future<void> _switchToRecord(int index) async {
-    if (!_canSwitchRecords || _zapping || _opening || index == _recordIndex) {
-      return;
-    }
-    final target = widget.recordTargets![index];
-    _diag(
-      DiagCategory.playback,
-      'player: switching to recording ${target.name} '
-      '(index $index of ${widget.recordTargets!.length})',
-    );
-    final report = _resumePositionToReport();
-    if (report != null) _reportResumePosition(report);
-    setState(() => _zapping = true);
-    try {
-      await _session.stop();
-    } catch (e) {
-      _diag(
-        DiagCategory.playback,
-        'player: record switch: old session stop failed: $e',
-      );
-    }
-    if (!mounted) return;
-    final PlaybackSession newSession;
-    try {
-      newSession = await target.start();
-    } catch (e) {
-      _diag(DiagCategory.playback, 'player: record switch: start failed: $e');
-      if (mounted) {
-        setState(() {
-          _zapping = false;
-          _error = '$e';
-        });
-      }
-      return;
-    }
-    if (!mounted) {
-      await newSession.stop();
-      return;
-    }
-    _session = newSession;
-    // The new title's own playback terms take over: its
-    // open position, its resume sink and its chapter
-    // loader. The chapter points and the CM auto skip's
-    // per-title state belong to the title being left and
-    // start over; the player's own properties persist
-    // across the switch, and _open re-pins what it pins
-    // at every open.
-    _initialStart = target.initialStart;
-    _resumeSink = target.onResumePosition;
-    _chapterLoader = target.loadChapters;
-    _watchdog?.cancel();
-    _watchdog = Timer(startTimeout, _onStartTimeout);
-    _stallTimer?.cancel();
-    _playing = false;
-    _playingNow = false;
-    _completed = false;
-    _bufferingSincePlaying = false;
-    _lastPosition = Duration.zero;
-    _chapters = const [];
-    _cmSuppressedRunStart = null;
-    _cmAutoSkipPendingTarget = null;
-    _nextEpisodeDismissed = false;
-    _nextEpisodeCardShown = false;
-    _nextEpisodeAutoPlayFired = false;
-    setState(() {
-      _recordIndex = index;
-      _interrupted = false;
-      _interruptDetail = null;
-      _error = null;
-      _tracks = const Tracks();
-      _selectedTrack = const Track();
-    });
-    await _open();
-    if (!mounted) return;
-    _loadChapters();
-    setState(() {
-      _zapping = false;
-      // Player events were held back while the switch was
-      // in flight; if the new title already reached
       // playing in that window, take up the started state
       // the playing listener would have set.
       if (_playingNow) {
@@ -2266,14 +1056,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// failure — including a synchronous throw from the
   /// loader resolving the unit's services through the
   /// caller's ref — is logged and dropped.
-  ///
-  /// A switch to another recording runs this again with
-  /// that title's loader (see _switchToRecord): a load
-  /// that lands after the viewer has already moved on is
-  /// dropped, so a slow title's points never settle on
-  /// the title now playing.
   Future<void> _loadChapters() async {
-    final loader = _chapterLoader;
+    final loader = widget.loadChapters;
     if (loader == null || widget.live) return;
     try {
       final chapters = await loader();
@@ -2281,7 +1065,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         DiagCategory.playback,
         'player: chapters: ${chapters.length} points loaded (plan 112)',
       );
-      if (mounted && chapters.isNotEmpty && identical(loader, _chapterLoader)) {
+      if (mounted && chapters.isNotEmpty) {
         setState(() => _chapters = chapters);
       }
     } catch (e) {
@@ -2318,131 +1102,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     } catch (e) {
       _diag(DiagCategory.playback, 'player: chapter seek failed: $e');
     }
-  }
-
-  /// CM auto skip (user-fork addition): on each position
-  /// report, when the setting is on and this is a
-  /// recording with chapter points, ask
-  /// player_cm_autoskip_policy whether the position sits
-  /// in a commercial-break run and seek past it. Runs
-  /// beside playback, never in its way: every guard
-  /// failure is a silent no-op, and a failed seek only
-  /// logs.
-  ///
-  /// A position jump the pending auto skip seek does
-  /// not explain is a manual seek (a chapter button, a
-  /// ±10 s skip, the seek bar): when it lands inside a
-  /// run, that run is suppressed for the rest of this
-  /// playback, so the viewer can rewind into a break
-  /// and watch it without being skipped out of it again.
-  void _maybeCmAutoSkip(Duration position, Duration previous) {
-    if (!_cmAutoSkipEnabled || widget.live || _chapters.isEmpty) return;
-    final duration = _player.state.duration;
-    if (duration <= Duration.zero) return;
-    final pending = _cmAutoSkipPendingTarget;
-    if (pending != null) {
-      if (position < pending) return;
-      _cmAutoSkipPendingTarget = null;
-    } else if ((position - previous).abs() > const Duration(seconds: 2)) {
-      final runStart = cmRunStartAt(
-        chapters: _chapters,
-        position: position,
-        duration: duration,
-      );
-      if (runStart != null) _cmSuppressedRunStart = runStart;
-    }
-    if (!_playingNow || _completed) return;
-    final target = cmAutoSkipTarget(
-      chapters: _chapters,
-      position: position,
-      duration: duration,
-      suppressedRunStart: _cmSuppressedRunStart,
-    );
-    if (target == null) return;
-    _cmAutoSkipPendingTarget = target;
-    _diag(
-      DiagCategory.playback,
-      'player: CM auto skip from ${position.inSeconds}s '
-      'to ${target.inSeconds}s (user-fork addition)',
-    );
-    unawaited(_seekForCmAutoSkip(target));
-  }
-
-  Future<void> _seekForCmAutoSkip(Duration target) async {
-    try {
-      await _player.seek(target);
-    } catch (e) {
-      _diag(DiagCategory.playback, 'player: CM auto skip seek failed: $e');
-      if (_cmAutoSkipPendingTarget == target) {
-        _cmAutoSkipPendingTarget = null;
-      }
-    }
-  }
-
-  /// Next-episode card (user-fork addition): on each
-  /// position report, ask player_next_episode_policy
-  /// whether the card shows for the title now playing
-  /// and flip [_nextEpisodeCardShown] only on a change.
-  /// Position-based only, like the policy says: a seek
-  /// into the lead-in window shows the card, a seek
-  /// back out hides it, and nothing here ever starts
-  /// the next episode — that is the completion's job
-  /// (see _maybeAutoPlayNextEpisode).
-  void _maybeUpdateNextEpisodeCard(Duration position) {
-    final show = nextEpisodeCardShouldShow(
-      enabled: _nextEpisodeAutoPlayEnabled,
-      live: widget.live,
-      playing: _playingNow,
-      completed: _completed,
-      dismissed: _nextEpisodeDismissed,
-      hasNext: _nextEpisodeIndex != null,
-      position: position,
-      duration: _player.state.duration,
-    );
-    if (show == _nextEpisodeCardShown || !mounted) return;
-    setState(() => _nextEpisodeCardShown = show);
-  }
-
-  /// Next-episode auto-play (user-fork addition): the
-  /// completion signal has landed for the title now
-  /// playing — ask player_next_episode_policy whether
-  /// the switch runs, and run it through the standing
-  /// in-place switch ([_switchToRecord]), so the new
-  /// title opens on its own terms (its resume point,
-  /// its quality, its chapters) exactly as a switch
-  /// from the recorded list does. A manual stop or a
-  /// close never reaches here: leaving tears the
-  /// player down without a completion, and this
-  /// decision is only ever asked on the signal itself.
-  void _maybeAutoPlayNextEpisode() {
-    if (_nextEpisodeAutoPlayFired || !mounted) return;
-    final next = _nextEpisodeIndex;
-    final run = nextEpisodeAutoPlayShouldRun(
-      enabled: _nextEpisodeAutoPlayEnabled,
-      live: widget.live,
-      dismissed: _nextEpisodeDismissed,
-      hasNext: next != null,
-      switchInFlight: _zapping || _opening,
-    );
-    if (!run) return;
-    _nextEpisodeAutoPlayFired = true;
-    _diag(
-      DiagCategory.playback,
-      'player: next-episode auto-play to ${widget.recordTargets![next!].name} '
-      '(index $next of ${widget.recordTargets!.length})',
-    );
-    unawaited(_switchToRecord(next!));
-  }
-
-  /// Dismisses the next-episode card for the title now
-  /// playing: the card goes away and this title's
-  /// auto-play goes with it (see
-  /// [_nextEpisodeDismissed]).
-  void _dismissNextEpisodeCard() {
-    setState(() {
-      _nextEpisodeDismissed = true;
-      _nextEpisodeCardShown = false;
-    });
   }
 
   /// Pokes the mpv event loop once the player's handle
@@ -2531,19 +1190,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           'player: mpv network-timeout set to '
           '${mpvNetworkTimeoutSeconds}s',
         );
-        // Captions follow the toggle (plan 53): pin the subtitle
+        // Captions default to off (plan 53): pin the subtitle
         // selection to "no track" before the stream opens, so
         // mpv's auto-selection never gets a say. The tracks
-        // listener applies the toggle's state — seeded from
-        // the stored subtitle default (see
-        // player_subtitle_policy.dart) — once the demuxer's
+        // listener re-applies the resolution once the demuxer's
         // track list settles.
         await platform.setProperty('sid', 'no');
-        _diag(
-          DiagCategory.playback,
-          'player: mpv sid pinned to no before open '
-          '(captions default: ${_subtitlesOn ? 'on' : 'off'})',
-        );
+        _diag(DiagCategory.playback, 'player: mpv sid pinned to no (default)');
         // The viewer's decode mode (plan 139; see
         // player_hwdec_policy.dart): auto sets nothing and
         // keeps mpv's defaults exactly as they were; the
@@ -2565,94 +1218,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           'player: video hwdec mode: ${_hwdecMode.name}'
           '${hwdecCodecs != null ? '; hwdec-codecs=$hwdecCodecs' : ''}'
           '${hwdec != null ? '; hwdec=$hwdec' : ''}',
-        );
-        // The viewer's volume boost (see
-        // player_volume_policy.dart): volume-max is raised
-        // to the boost ceiling on every start, so a stored
-        // boost level sits inside the range mpv accepts;
-        // the boost itself writes the starting volume only
-        // when one is chosen, so the unboosted path keeps
-        // mpv's default exactly as it was. media_kit's
-        // built-in controls clamp their own adjustments to
-        // 0–100 — this pre-open write is the only reach
-        // past that.
-        await platform.setProperty('volume-max', mpvVolumeMaxProperty);
-        final volumeBoost = ref.read(volumeBoostProvider);
-        final startVolume = mpvVolumePropertyFor(volumeBoost);
-        if (startVolume != null) {
-          await platform.setProperty('volume', startVolume);
-        }
-        _diag(
-          DiagCategory.playback,
-          'player: volume-max=$mpvVolumeMaxProperty'
-          '${startVolume != null ? '; volume=$startVolume (boost: ${volumeBoost.name})' : ''}',
-        );
-        // The viewer's dialogue enhancement (see
-        // player_dialogue_policy.dart): on pins the
-        // speech-band equalizer chain before open. Off
-        // sets nothing and keeps the audio chain exactly
-        // as it was. The filter is independent of the
-        // volume boost above: `af` and `volume` are
-        // separate properties, so an enhanced playback
-        // can be boosted too.
-        //
-        // The write goes through the policy's guarded
-        // apply, never a bare setProperty: a filter the
-        // bundled libmpv rejects must not fail the
-        // start. That is the measured dynaudnorm
-        // failure (Windows, 2026-11-30) — the af write
-        // threw "Option af: 'dynaudnorm' isn't
-        // supported." and the throw aborted the whole
-        // open. A rejection is logged here and the open
-        // continues without the filter.
-        final dialogueApplication = await applyDialogueEnhanceFilter(
-          enabled: ref.read(dialogueEnhanceProvider),
-          setAudioFilter: (filter) => platform.setProperty('af', filter),
-        );
-        switch (dialogueApplication) {
-          case DialogueFilterApplication.applied:
-            _diag(
-              DiagCategory.playback,
-              'player: dialogue enhance: af=$mpvDialogueEnhanceFilter',
-            );
-          case DialogueFilterApplication.rejected:
-            _diag(
-              DiagCategory.playback,
-              'player: dialogue enhance filter rejected '
-              '(af=$mpvDialogueEnhanceFilter); '
-              'continuing without it',
-            );
-          case DialogueFilterApplication.notRequested:
-            _diag(DiagCategory.playback, 'player: dialogue enhance off');
-        }
-        // The viewer's subtitle style (see
-        // player_subtitle_policy.dart): the text size,
-        // outline and background box the settings store,
-        // pinned before open as sub-* properties. The
-        // default settings produce an empty map and write
-        // nothing, so an untouched start is unchanged.
-        // The writes go through the policy's guarded
-        // apply, one guard per property, for the same
-        // reason as the dialogue filter above: a style
-        // request must never be able to fail a start. A
-        // rejection is logged here and the open continues
-        // without that property. Whether the outline and
-        // background survive the captions' own ASS styles
-        // is unverified on a real device (the policy file
-        // carries the reasoning); sub-scale is the one
-        // property mpv documents as scaling ASS too.
-        final subtitleProperties = mpvSubtitleStyleProperties(
-          _subtitleSettings,
-        );
-        final subtitleApplication = await applySubtitleStyleProperties(
-          properties: subtitleProperties,
-          setProperty: (name, value) => platform.setProperty(name, value),
-        );
-        _diag(
-          DiagCategory.playback,
-          'player: subtitle style: '
-          '${subtitleApplication.applied.isEmpty ? 'nothing to apply (defaults)' : 'applied ${[for (final name in subtitleApplication.applied) '$name=${subtitleProperties[name]}'].join(', ')}'}'
-          '${subtitleApplication.rejected.isEmpty ? '' : '; rejected ${subtitleApplication.rejected.join(', ')} (continuing without them)'}',
         );
         // mpv's cache follows the playback kind (plans 54
         // and 80; see player_cache_policy). Live keeps it
@@ -2692,9 +1257,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       }
       final start =
           (!widget.live &&
-              _initialStart != null &&
-              _initialStart! > Duration.zero)
-          ? _initialStart
+              widget.initialStart != null &&
+              widget.initialStart! > Duration.zero)
+          ? widget.initialStart
           : null;
       if (start != null) {
         _diag(
@@ -2778,32 +1343,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         ),
       );
     }
-    if (widget.live) {
-      data = data.copyWith(bottomButtonBar: _liveMaterialBottomButtonBar());
-    }
     return data;
   }
-
-  /// The Material bottom row for live viewing: the stock
-  /// row — position indicator, spacer, fullscreen — with
-  /// the programme button ahead of the fullscreen
-  /// button, while the viewing offers the programme
-  /// actions (user-fork addition, 2026-11-26; see
-  /// player_record_policy). The button follows the
-  /// programme's reservation state — record, stop,
-  /// cancel — and disables while a record, stop, channel
-  /// switch or open is in flight, so the row's layout
-  /// never changes under the viewer's hand.
-  List<Widget> _liveMaterialBottomButtonBar() => [
-    const MaterialPositionIndicator(),
-    const Spacer(),
-    if (_recordOffered)
-      _ProgrammeActionButton(
-        state: _programmeState,
-        onAction: _canActOnProgramme ? _programmeAction : null,
-      ),
-    const MaterialFullscreenButton(),
-  ];
 
   /// The desktop controls theme with the same seek bar
   /// dimensions (player UI follow-up); the desktop defaults
@@ -2819,31 +1360,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (!widget.live) {
       data = data.copyWith(bottomButtonBar: _recordedDesktopButtonBar());
     }
-    if (widget.live) {
-      data = data.copyWith(bottomButtonBar: _liveDesktopButtonBar());
-    }
     return data;
   }
-
-  /// The desktop bottom row for live viewing: the stock
-  /// row with the programme button after the position
-  /// indicator, where the recorded row puts its own
-  /// additions (user-fork addition, 2026-11-26).
-  List<Widget> _liveDesktopButtonBar() => [
-    const MaterialDesktopSkipPreviousButton(),
-    const MaterialDesktopPlayOrPauseButton(),
-    const MaterialDesktopSkipNextButton(),
-    const MaterialDesktopVolumeButton(),
-    const MaterialDesktopPositionIndicator(),
-    if (_recordOffered)
-      _ProgrammeActionButton(
-        state: _programmeState,
-        onAction: _canActOnProgramme ? _programmeAction : null,
-        iconSize: 28,
-      ),
-    const Spacer(),
-    const MaterialDesktopFullscreenButton(),
-  ];
 
   /// The Material transport row for recordings: media_kit's
   /// stock row with a ±10 s skip button flanking the
@@ -2952,26 +1470,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// The chapter ticks the standard variant overlays on
   /// the stock seek bar are drawn by the TV seek bar
   /// itself, so no overlay joins it here.
-  ///
-  /// Playback on the TV variant opens fullscreen on its
-  /// own (owner request 2026-11-28): the first time these
-  /// controls are built, a post-frame toggle is asked for
-  /// under player_tv_controls_policy's decision, so the
-  /// viewer lands in the picture instead of on a page
-  /// around it.
   Widget _tvControls(VideoState state) {
-    if (shouldAutoEnterFullscreen(
-      tvVariant: _tvVariant,
-      alreadyFullscreen: state.isFullscreen(),
-      alreadyRequested: _autoFullscreenRequested,
-    )) {
-      _autoFullscreenRequested = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !state.isFullscreen()) {
-          state.toggleFullscreen();
-        }
-      });
-    }
     return TvVideoControls(
       playingStream: _player.stream.playing,
       positionStream: _player.stream.position,
@@ -2990,11 +1489,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       onSeek: _seekToPosition,
       onToggleFullscreen: () => state.toggleFullscreen(),
       isFullscreen: () => state.isFullscreen(),
-      title: _canZap ? widget.zapTargets![_zapIndex].name : _displayTitle,
-      onProgrammeAction: _recordOffered ? _programmeAction : null,
-      programmeState: _programmeState,
-      playbackRate: _playbackRate,
-      onSelectPlaybackRate: _selectPlaybackRate,
     );
   }
 
@@ -3005,7 +1499,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// dispose runs while the widget is deactivating, where
   /// Riverpod 3 forbids ref (plan 104).
   Duration? _resumePositionToReport() {
-    if (_resumeSink == null) return null;
+    if (widget.onResumePosition == null) return null;
     return resumePositionToReport(
       started: _playing,
       completed: _completed,
@@ -3021,7 +1515,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// before its future exists — a synchronous throw there is
   /// a failed report, not a failed teardown (plan 104).
   void _reportResumePosition(Duration position) {
-    final sink = _resumeSink;
+    final sink = widget.onResumePosition;
     if (sink == null) return;
     _diag(
       DiagCategory.playback,
@@ -3095,11 +1589,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       [
         (name: 'watchdog', run: () => _watchdog?.cancel()),
         (name: 'stall timer', run: () => _stallTimer?.cancel()),
-        (
-          name: 'programme timer',
-          run: () => _liveProgrammeTimer?.cancel(),
-        ),
-        (name: 'long-press timer', run: () => _zapLongPressTimer?.cancel()),
         (name: 'wakelock', run: () => _wakelockSession.release()),
         (
           name: 'subscriptions',
@@ -3204,63 +1693,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     // padding: it reports the raw inset whether or not
     // an ancestor has consumed the padding form.
     final bottomViewPadding = MediaQuery.viewPaddingOf(context).bottom;
-    final showListPanel = _listPanelVisible && (_canZap || _canSwitchRecords);
-    // The portrait live layout (user-fork addition,
-    // 2026-12-03; see player_portrait_policy): an
-    // Android phone held upright gives the picture a
-    // 16:9 stage and the room below to the portrait
-    // panel. Read at build time, so a rotation follows
-    // on its own. The list panel keeps the body it
-    // already has (the list is the room below there),
-    // and the start error keeps its full-body message.
-    final portraitLive =
-        usePortraitLiveLayout(
-          live: widget.live,
-          tvVariant: _tvVariant,
-          isAndroid: Platform.isAndroid,
-          portrait: MediaQuery.orientationOf(context) == Orientation.portrait,
-        ) &&
-        _error == null;
-    // Picture-in-picture (user-fork addition,
-    // 2026-12-03): while the activity floats as the PiP
-    // window, the screen is the picture alone — no app
-    // bar, no panels — and coming back restores the
-    // layout the gate below computes. The platform
-    // reports the mode over the PiP bridge; the state
-    // lives in inPictureInPictureProvider (see
-    // app/picture_in_picture.dart).
-    final inPictureInPicture = ref.watch(inPictureInPictureProvider);
-    // The all-channel programme strip (user-fork
-    // addition, 2026-12-03; see
-    // player_channel_strip_policy): overlaid on the
-    // picture while the controls are up, on the terms
-    // the policy states — never beside the standing
-    // channel panel, never in the PiP window, never
-    // under the interruption banner, and not on the TV
-    // variant, whose remote-driven controls keep their
-    // own channel movement.
-    final showChannelStrip = useChannelStrip(
-      canZap: _canZap,
-      tvVariant: _tvVariant,
-      listPanelShown: showListPanel,
-      inPictureInPicture: inPictureInPicture,
-      interrupted: _interrupted,
-    );
     return Scaffold(
-      appBar: inPictureInPicture ? null : AppBar(
-        title: _canZap ? _buildZapTitle(context) : Text(_displayTitle),
+      appBar: AppBar(
+        title: _canZap ? _buildZapTitle(context) : Text(widget.title),
         actions: [
-          if (_canZap || _canSwitchRecords)
-            IconButton(
-              tooltip: _canZap ? 'チャンネル一覧' : 'タイトル一覧',
-              icon: Icon(
-                _listPanelVisible
-                    ? Icons.view_sidebar
-                    : Icons.view_sidebar_outlined,
-              ),
-              onPressed: () =>
-                  setState(() => _listPanelVisible = !_listPanelVisible),
-            ),
           if (canChangePlaybackSpeed(live: widget.live))
             PopupMenuButton<double>(
               tooltip: '再生速度',
@@ -3313,231 +1749,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             ),
         ],
       ),
-      body: inPictureInPicture
-          ? _buildViewingArea(bottomViewPadding)
-          : showListPanel
-          ? _bodyWithPanel(
-              _buildViewingArea(
-                bottomViewPadding,
-                showChannelStrip: showChannelStrip,
-              ),
-              _canZap ? _buildChannelPanel() : _buildRecordPanel(),
-            )
-          : portraitLive
-          ? _buildPortraitBody(
-              bottomViewPadding,
-              showChannelStrip: showChannelStrip,
-            )
-          : _buildViewingArea(
-              bottomViewPadding,
-              showChannelStrip: showChannelStrip,
-            ),
-    );
-  }
-
-  /// The portrait live layout's body (user-fork
-  /// addition, 2026-12-03): the viewing area on a 16:9
-  /// stage at the top — the same area, pointer listener
-  /// and all, so the right-click / long-press channel
-  /// menu keeps working — and the portrait panel in the
-  /// room below it. The panel's buttons are this
-  /// screen's own actions and state, handed over as
-  /// values and callbacks (see player_portrait_panel).
-  Widget _buildPortraitBody(
-    double bottomViewPadding, {
-    required bool showChannelStrip,
-  }) {
-    final targets = widget.zapTargets;
-    final zapTarget =
-        targets != null && _zapIndex >= 0 && _zapIndex < targets.length
-        ? targets[_zapIndex]
-        : null;
-    // The portrait panel's cast offer, on the detail
-    // screens' standing terms (see remote_cast_screen):
-    // the sender runs here, a TV is registered, and the
-    // channel being watched carries the broadcast triple
-    // the play-live command names it by. Judged at build
-    // time from the zap target the viewer stands on, so
-    // the offer — and the command a press sends — follows
-    // a zap to the new channel.
-    final castCommand = _portraitCastCommand(zapTarget);
-    final castOffered =
-        castCommand != null &&
-        ref.watch(remoteCastSenderEnabledProvider) &&
-        ref.watch(remoteCastTargetProvider) != null;
-    return Column(
-      children: [
-        AspectRatio(
-          aspectRatio: 16 / 9,
-          child: _buildViewingArea(
-            bottomViewPadding,
-            showChannelStrip: showChannelStrip,
-          ),
-        ),
-        Expanded(
-          child: PlayerPortraitPanel(
-            reg: widget.zapReg,
-            channelName: zapTarget?.name ?? _displayTitle,
-            broadcastingType: zapTarget?.broadcastingType,
-            serviceId: zapTarget?.serviceId,
-            channelNumber: null,
-            programme: _liveProgramme,
-            playingStream: _player.stream.playing,
-            initialPlaying: _playingNow,
-            bufferStream: _player.stream.buffer,
-            initialBuffer: _player.state.buffer,
-            volumeStream: _player.stream.volume,
-            initialVolume: _player.state.volume,
-            onTogglePlayPause: () => _player.playOrPause(),
-            onVolumeChanged: _setPortraitVolume,
-            subtitlesOn: _subtitlesOn,
-            subtitlesEnabled: canToggleSubtitles(_realSubtitleTracks.length),
-            onToggleSubtitles: _toggleSubtitles,
-            audioTrackCount: _realAudioTracks.length,
-            selectedAudioIndex: _selectedAudioIndex,
-            onSelectAudio: _selectAudioTrack,
-            onFullscreen: _enterPortraitFullscreen,
-            pipSupported: _pipSupported,
-            onEnterPictureInPicture: _enterPictureInPicture,
-            castOffered: castOffered,
-            onCastToTv: castCommand == null
-                ? null
-                : () => _sendPortraitCast(castCommand),
-            recordOffered: _recordOffered,
-            recordState: _programmeState,
-            onRecordAction: _canActOnProgramme ? _programmeAction : null,
-          ),
-        ),
-      ],
-    );
-  }
-
-  /// The portrait panel's fullscreen button (user-fork
-  /// addition, 2026-12-03): enters the video's own
-  /// fullscreen through its state key — the same
-  /// fullscreen the controls' button enters. No state
-  /// at hand (the video not built yet) simply does
-  /// nothing.
-  void _enterPortraitFullscreen() {
-    final state = _videoStateKey.currentState;
-    if (state == null) return;
-    unawaited(state.enterFullscreen());
-  }
-
-  /// The PiP support query (user-fork addition,
-  /// 2026-12-03): asked of the platform bridge once at
-  /// open, on the standard Android edition only (see
-  /// initState). A bridge failure — a native build that
-  /// predates the channel — is logged and reads as
-  /// unsupported: the portrait panel simply stands
-  /// without its PinP button, the layout it had before
-  /// PiP existed.
-  Future<void> _resolvePipSupport() async {
-    var supported = false;
-    try {
-      supported = await ref
-          .read(pictureInPictureGuardProvider)
-          .isSupported();
-    } catch (e) {
-      _diag(DiagCategory.playback, 'player: pip support query failed: $e');
-    }
-    if (mounted && supported != _pipSupported) {
-      setState(() => _pipSupported = supported);
-    }
-  }
-
-  /// The portrait panel's PinP button (user-fork
-  /// addition, 2026-12-03): asks the platform to shrink
-  /// the activity into the PiP window. The outcome is
-  /// logged either way — the mode itself arrives through
-  /// the bridge's report and minimises this screen (see
-  /// build) — so a request the platform ignored never
-  /// reads as success in the record.
-  Future<void> _enterPictureInPicture() async {
-    final accepted = await ref
-        .read(inPictureInPictureProvider.notifier)
-        .enter();
-    _diag(DiagCategory.playback, 'player: pip enter accepted=$accepted');
-  }
-
-  /// The play-live command the portrait panel's TVで再生
-  /// button sends for [zapTarget] (user-fork addition,
-  /// 2026-12-03): the channel named by its broadcast
-  /// triple, on the unit the viewing belongs to — the
-  /// same command the channel detail's TVで再生 builds
-  /// for the same channel. Rebuilt at every build from
-  /// the target the viewer stands on, so a press after a
-  /// zap sends the channel on screen, never the one
-  /// before it. Null where the viewing cannot name its
-  /// channel to the TV: no unit, no zap target (a band
-  /// with a single playable channel carries none), or a
-  /// channel without its full triple.
-  RemoteCastCommand? _portraitCastCommand(PlayerZapTarget? zapTarget) {
-    final reg = widget.zapReg;
-    final networkId = zapTarget?.networkId;
-    final transportStreamId = zapTarget?.transportStreamId;
-    final serviceId = zapTarget?.serviceId;
-    if (reg == null ||
-        networkId == null ||
-        transportStreamId == null ||
-        serviceId == null) {
-      return null;
-    }
-    return RemoteCastCommand.playLive(
-      unitHost: reg.host,
-      networkId: networkId,
-      transportStreamId: transportStreamId,
-      serviceId: serviceId,
-    );
-  }
-
-  /// The portrait panel's TVで再生 press (user-fork
-  /// addition, 2026-12-03): the standing shared send —
-  /// the registered TV is read there, the outcome is
-  /// reported by its snack there — so the panel's button
-  /// behaves exactly as the detail screens' button,
-  /// unregistered TV and all (see remote_cast_screen).
-  Future<void> _sendPortraitCast(RemoteCastCommand command) =>
-      sendRemoteCastCommand(context, ref, command);
-
-  /// The portrait panel's volume slider (user-fork
-  /// addition, 2026-12-03): an absolute set, the
-  /// built-in controls' semantics. A failure is logged
-  /// and dropped — a slider drag must not fail the
-  /// viewing.
-  Future<void> _setPortraitVolume(double volume) async {
-    try {
-      await _player.setVolume(volume);
-    } catch (e) {
-      _diag(DiagCategory.playback, 'player: volume set failed: $e');
-    }
-  }
-
-  /// The viewing area: the picture (or the start
-  /// error) under the observing pointer listener of
-  /// the right-click / long-press channel list. Kept
-  /// as one piece so the channel panel layout can sit
-  /// beside it without touching what it does.
-  ///
-  /// [showChannelStrip] overlays the all-channel
-  /// programme strip on the picture (user-fork
-  /// addition, 2026-12-03): the band's channels as
-  /// cards while the controls are up, a card tap
-  /// running this screen's own [_zapTo] (see
-  /// player_channel_strip). The gate is judged in
-  /// build (see [useChannelStrip]); the start error
-  /// keeps the area to its message either way.
-  Widget _buildViewingArea(
-    double bottomViewPadding, {
-    bool showChannelStrip = false,
-  }) {
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerDown: _onPlayerPointerDown,
-      onPointerMove: _onPlayerPointerMove,
-      onPointerUp: _onPlayerPointerEnd,
-      onPointerCancel: _onPlayerPointerEnd,
-      child: _error != null
+      body: _error != null
           ? Center(
               child: SingleChildScrollView(
                 child: Padding(
@@ -3587,7 +1799,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     normal: _desktopControlsTheme(),
                     fullscreen: _desktopControlsTheme(),
                     child: Video(
-                      key: _videoStateKey,
                       controller: _videoController,
                       // The stock adaptive controls, with
                       // the chapter ticks overlaid while
@@ -3602,119 +1813,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     ),
                   ),
                 ),
-                if (showChannelStrip)
-                  Positioned.fill(
-                    child: PlayerChannelStripOverlay(
-                      reg: widget.zapReg,
-                      channels: _stripChannels,
-                      currentIndex: _zapIndex,
-                      enabled: !_zapping,
-                      onSelect: _zapTo,
-                    ),
-                  ),
                 if (_interrupted) _buildInterruptionBanner(),
-                if (_nextEpisodeCardShown && !_interrupted)
-                  _buildNextEpisodeCard(),
               ],
             ),
-    );
-  }
-
-  /// The two-pane watching layout (user-fork
-  /// addition, 2026-11-26): the list — the band's
-  /// channels at live viewing, the recorded titles at
-  /// a recording — stays on screen while the picture
-  /// plays, the way the desktop clients lay it out,
-  /// instead of the picture taking the whole screen
-  /// and the list living behind a menu. Landscape puts
-  /// the list on the left and the picture on the right;
-  /// portrait keeps the picture on a 16:9 stage at the
-  /// top and gives the list the room below it. Hiding
-  /// the panel (the app-bar toggle) returns the body to
-  /// the viewing area alone, and the controls'
-  /// fullscreen is untouched either way — it shows
-  /// the picture only, as before.
-  Widget _bodyWithPanel(Widget viewingArea, Widget panel) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth >= constraints.maxHeight) {
-          return Row(
-            children: [
-              SizedBox(width: 280, child: panel),
-              const VerticalDivider(width: 1, thickness: 1),
-              Expanded(child: viewingArea),
-            ],
-          );
-        }
-        return Column(
-          children: [
-            AspectRatio(aspectRatio: 16 / 9, child: viewingArea),
-            const Divider(height: 1, thickness: 1),
-            Expanded(child: panel),
-          ],
-        );
-      },
-    );
-  }
-
-  /// The zap targets in the channel strip's form
-  /// (user-fork addition, 2026-12-03): each target's
-  /// name, broadcast identity and programme query,
-  /// handed to the strip overlay as plain values (see
-  /// player_channel_strip). Rebuilt on every build from
-  /// the standing targets; the overlay tells a real
-  /// change from a rebuild by the values themselves.
-  List<PlayerStripChannel> get _stripChannels => [
-    for (final target in widget.zapTargets ?? const <PlayerZapTarget>[])
-      PlayerStripChannel(
-        name: target.name,
-        broadcastingType: target.broadcastingType,
-        serviceId: target.serviceId,
-        programmeQuery: target.programme,
-      ),
-  ];
-
-  /// The band's channels as a standing list: the same
-  /// targets, the same current-channel mark and the
-  /// same [_zapTo] as the right-click / long-press
-  /// menu — the menu is a glance, this is the list
-  /// kept at hand while zapping around (see
-  /// [PlayerChannelPanel] for the rows themselves).
-  Widget _buildChannelPanel() {
-    return PlayerChannelPanel(
-      reg: widget.zapReg,
-      targets: widget.zapTargets!,
-      currentIndex: _zapIndex,
-      enabled: !_zapping,
-      onSelect: _zapTo,
-    );
-  }
-
-  /// The recorded titles as a standing list (user-fork
-  /// addition, 2026-11-26): the channel panel's shape
-  /// for recordings — the same targets in the recorded
-  /// list's order, the playing title carrying the
-  /// check, and a tap switching playback through
-  /// [_switchToRecord]. It stays live on the start
-  /// error, like the channel panel, so a title whose
-  /// start failed can be left from here too.
-  Widget _buildRecordPanel() {
-    final targets = widget.recordTargets!;
-    return ListView.builder(
-      itemCount: targets.length,
-      itemBuilder: (context, i) {
-        final current = i == _recordIndex;
-        return ListTile(
-          selected: current,
-          leading: Icon(current ? Icons.check : Icons.movie_outlined),
-          title: Text(
-            targets[i].name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          onTap: _zapping ? null : () => _switchToRecord(i),
-        );
-      },
     );
   }
 
@@ -3779,112 +1880,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           ],
         ),
       ),
-    );
-  }
-
-  /// The next-episode card (user-fork addition): shown
-  /// over the picture in the last seconds of a
-  /// recording whose next episode is among the
-  /// recordings (see player_next_episode_policy). It
-  /// names the episode that starts when this one
-  /// completes; closing it calls this title's
-  /// auto-play off (see _dismissNextEpisodeCard). It
-  /// floats above the controls' bottom bar rather
-  /// than taking the interruption banner's full-width
-  /// strip: it is an announcement, not a state the
-  /// viewer must answer, and the picture's last
-  /// seconds stay mostly visible under it.
-  Widget _buildNextEpisodeCard() {
-    final next = _nextEpisodeIndex;
-    if (next == null) return const SizedBox.shrink();
-    return Positioned(
-      right: 16,
-      bottom: 96,
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 320),
-        decoration: BoxDecoration(
-          color: Colors.black87,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.skip_next, color: Colors.white, size: 20),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    '次話',
-                    style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  Text(
-                    widget.recordTargets![next].name,
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-            IconButton(
-              tooltip: '閉じる',
-              icon: const Icon(Icons.close, color: Colors.white, size: 20),
-              onPressed: _dismissNextEpisodeCard,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// The programme button in the live controls' button
-/// bars (user-fork addition, 2026-11-26): one button
-/// whose face follows the watched programme's
-/// reservation state — the record dot while the
-/// programme has no reservation, a stop mark while it
-/// is recording, a cancel mark while its reservation is
-/// still ahead (see player_record_policy for the labels
-/// and icons, shared with the TV controls). Like the
-/// neighbouring custom buttons it is white while enabled
-/// and dims disabled — the player hands it a null
-/// callback while a record, stop, channel switch or
-/// open is in flight.
-class _ProgrammeActionButton extends StatelessWidget {
-  const _ProgrammeActionButton({
-    required this.state,
-    required this.onAction,
-    this.iconSize = 24,
-  });
-
-  /// The state the button's face follows.
-  final LiveProgrammeReservationState state;
-
-  /// Invoked when the button is tapped; null disables
-  /// the button.
-  final VoidCallback? onAction;
-
-  /// Icon size: 24 in the Material bottom row, matching
-  /// its stock buttons; the desktop row passes its own
-  /// 28.
-  final double iconSize;
-
-  @override
-  Widget build(BuildContext context) {
-    return IconButton(
-      tooltip: liveProgrammeActionLabel(state),
-      iconSize: iconSize,
-      color: Colors.white,
-      onPressed: onAction,
-      icon: Icon(liveProgrammeActionIcon(state)),
     );
   }
 }

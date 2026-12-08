@@ -19,7 +19,6 @@ import 'auto_record_screen.dart';
 import 'epg_search_screen.dart';
 import 'format.dart';
 import 'home_korosuke_policy.dart';
-import 'ranking_screen.dart';
 import 'torne_style_policy.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
@@ -533,31 +532,55 @@ class _KorosukeBubble extends ConsumerStatefulWidget {
 class _KorosukeBubbleState extends ConsumerState<_KorosukeBubble> {
   int _index = 0;
 
+  // Memoized guide-news scans (light edition, 2026-12-08).
+  // korosukeNewProgramme walks every event of every held
+  // guide, and the cast pair re-parses every recorded
+  // title's text and substring-searches the guides' next
+  // 48 hours; before this memo the scans re-ran on every
+  // rebuild — each guide landing band by band, each
+  // progressive titles stage, every line-cycling tap — and
+  // at startup they competed with the guide fetches
+  // themselves. The scans depend only on the three held
+  // guides, the schedule list, the titles stage and the
+  // clock, so their results are kept while all of those
+  // are unchanged. The clock enters in ten-minute buckets:
+  // the windows the policies read are 24 / 48 hours, so a
+  // bucket step cannot move a candidate across a boundary
+  // by more than the bucket.
+  List<Object?>? _newsInputs;
+  ({DateTime start, String title})? _newsNewProgramme;
+  ({String name, DateTime start, String title})? _newsCastProgramme;
+
+  bool _newsInputsUnchanged(List<Object?> inputs) {
+    final held = _newsInputs;
+    if (held == null || held.length != inputs.length) return false;
+    for (var i = 0; i < inputs.length; i++) {
+      if (!identical(held[i], inputs[i]) && held[i] != inputs[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   @override
   Widget build(BuildContext context) {
     final reg = widget.reg;
     final now = DateTime.now();
     final log = ref.watch(autoRecordLogProvider);
-    final logLines = [
-      for (final e in log)
-        KorosukeLogLine(
-          at: e.at,
-          regName: e.regName,
-          createdReservation:
-              e.kind == AutoRecordLogKind.reserved ||
-              e.kind == AutoRecordLogKind.auto,
-          byAutoPick: e.kind == AutoRecordLogKind.auto,
-          title: e.title,
-          sawConflict: e.kind == AutoRecordLogKind.conflict,
-        ),
-    ];
     final latest = korosukeLatestCheckReservation(
-      logLines,
-      regName: reg.friendlyName,
-      now: now,
-    );
-    final latestConflicts = korosukeLatestCheckConflictCount(
-      logLines,
+      [
+        for (final e in log)
+          KorosukeLogLine(
+            at: e.at,
+            regName: e.regName,
+            createdReservation: e.kind == AutoRecordLogKind.reserved,
+            // The light edition has no keyword-less
+            // auto-pick, so no log line is ever an
+            // auto-pick reservation.
+            byAutoPick: false,
+            title: e.title,
+          ),
+      ],
       regName: reg.friendlyName,
       now: now,
     );
@@ -580,22 +603,38 @@ class _KorosukeBubbleState extends ConsumerState<_KorosukeBubble> {
     final bsGuide = ref.watch(bsEpgGuideProvider(reg)).value;
     final csGuide = ref.watch(csEpgGuideProvider(reg)).value;
     final guides = <EpgGuide>[?terrestrialGuide, ?bsGuide, ?csGuide];
-    final newProgramme = schedules == null || guides.isEmpty
-        ? null
-        : korosukeNewProgramme(guides, schedules, now);
-    final castProgramme = schedules == null || guides.isEmpty
-        ? null
-        : korosukeCastProgramme(
-            guides,
-            schedules,
-            stage == null ? const [] : korosukeFrequentCast(stage.titles),
-            now,
-          );
+    // The two guide-news scans, memoized on their inputs
+    // (see _newsInputs above): a rebuild with the same held
+    // guides, schedules and titles stage reuses the last
+    // results instead of rescanning.
+    final newsInputs = <Object?>[
+      terrestrialGuide,
+      bsGuide,
+      csGuide,
+      schedules,
+      stage,
+      now.millisecondsSinceEpoch ~/ 600000,
+    ];
+    if (!_newsInputsUnchanged(newsInputs)) {
+      _newsInputs = newsInputs;
+      _newsNewProgramme = schedules == null || guides.isEmpty
+          ? null
+          : korosukeNewProgramme(guides, schedules, now);
+      _newsCastProgramme = schedules == null || guides.isEmpty
+          ? null
+          : korosukeCastProgramme(
+              guides,
+              schedules,
+              stage == null ? const [] : korosukeFrequentCast(stage.titles),
+              now,
+            );
+    }
+    final newProgramme = _newsNewProgramme;
+    final castProgramme = _newsCastProgramme;
     final lines = korosukeLines(
       KorosukeFacts(
         autoRecordedTitle: latest?.title,
         autoRecordedByAutoPick: latest?.byAutoPick ?? false,
-        autoRecordConflictCount: latestConflicts,
         newProgrammeStart: newProgramme?.start,
         newProgrammeTitle: newProgramme?.title,
         castPerformerName: castProgramme?.name,
@@ -816,6 +855,11 @@ class _TorneLauncher extends ConsumerWidget {
     void push(Widget page) =>
         Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
 
+    // The light edition (owner decision 2026-12-08) drops
+    // the ranking screen, so the launcher has no RANKING
+    // button: the four destinations below are the whole
+    // big column. Everything else about the launcher is
+    // the torne-style home as shipped.
     final big = <_TorneBigEntry>[
       _TorneBigEntry(
         katakana: 'テレビ',
@@ -845,13 +889,6 @@ class _TorneLauncher extends ConsumerWidget {
         ramp: TornePalette.searchOlive,
         onTap: () => push(EpgSearchScreen(reg: reg)),
       ),
-      _TorneBigEntry(
-        katakana: 'ランキング',
-        english: 'RANKING',
-        icon: Icons.emoji_events,
-        ramp: TornePalette.rankingPink,
-        onTap: () => push(const RankingScreen()),
-      ),
     ];
     final small = <_TorneSmallEntry>[
       _TorneSmallEntry(
@@ -880,8 +917,7 @@ class _TorneLauncher extends ConsumerWidget {
         // too short for the group, which then scrolls.
         // The trailing 4 under the group is part of its
         // footprint, so it comes off the spare first.
-        final spare =
-            constraints.maxHeight - torneHomeLauncherGroupHeight - 4;
+        final spare = constraints.maxHeight - torneHomeLauncherGroupHeight - 4;
         final above = spare > 0
             ? spare *
                   torneHomeSpaceAboveWeight /

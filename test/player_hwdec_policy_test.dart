@@ -106,63 +106,6 @@ void main() {
       expect(defaultVideoHwdecMode(isTv: true), VideoHwdecMode.software);
     });
 
-    test('the setting is offered on Android and the desktop platforms', () {
-      expect(
-        showsVideoHwdecSetting(
-          isAndroid: true,
-          isMacOS: false,
-          isLinux: false,
-          isWindows: false,
-        ),
-        isTrue,
-      );
-      // Windows: the owner's audio-only report (2026-11-30)
-      // is what widened the gate beyond Android.
-      expect(
-        showsVideoHwdecSetting(
-          isAndroid: false,
-          isMacOS: false,
-          isLinux: false,
-          isWindows: true,
-        ),
-        isTrue,
-      );
-      expect(
-        showsVideoHwdecSetting(
-          isAndroid: false,
-          isMacOS: true,
-          isLinux: false,
-          isWindows: false,
-        ),
-        isTrue,
-      );
-      expect(
-        showsVideoHwdecSetting(
-          isAndroid: false,
-          isMacOS: false,
-          isLinux: true,
-          isWindows: false,
-        ),
-        isTrue,
-      );
-    });
-
-    test('the setting is not offered on iOS', () {
-      // iOS has no flag of its own in the gate: it is the
-      // platform where every steering flag is false, and it
-      // stays without the choice (its hardware decode path
-      // differs and the mode is unmeasured there).
-      expect(
-        showsVideoHwdecSetting(
-          isAndroid: false,
-          isMacOS: false,
-          isLinux: false,
-          isWindows: false,
-        ),
-        isFalse,
-      );
-    });
-
     test('the MPEG-2-only codec list excludes mpeg2video only', () {
       final codecs = mpeg2SoftwareHwdecCodecs.split(',');
       expect(
